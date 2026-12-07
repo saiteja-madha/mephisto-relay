@@ -17,6 +17,24 @@ const responseLegendGroup = document.getElementById('response-legend-group');
 const resultPanel = document.querySelector('.panel.result');
 const legend = document.querySelector('.legend');
 
+const pieceThemeSelect = document.getElementById('piece-theme');
+let pieceTheme = 'wikipedia';
+try { pieceTheme = localStorage.getItem('mephisto-piece-theme') || pieceTheme; } catch {}
+fetch('/api/piece-themes').then(response => {
+    if (!response.ok) throw new Error('Could not load piece styles');
+    return response.json();
+}).then(themes => {
+    pieceThemeSelect.replaceChildren(...themes.map(theme => new Option(theme.label, theme.id)));
+    if (!themes.some(theme => theme.id === pieceTheme)) pieceTheme = 'wikipedia';
+    pieceThemeSelect.value = pieceTheme;
+    if (latestAnalysis) renderAnalysis(latestAnalysis);
+}).catch(error => console.warn(error));
+pieceThemeSelect.addEventListener('change', () => {
+    pieceTheme = pieceThemeSelect.value;
+    try { localStorage.setItem('mephisto-piece-theme', pieceTheme); } catch {}
+    if (latestAnalysis) renderAnalysis(latestAnalysis);
+});
+
 let sessionId = null;
 let eventSource = null;
 let latestAnalysis = null;
@@ -49,7 +67,9 @@ function renderAnalysis(data) {
         imagePlaceholder.textContent = 'Waiting for your opponent to move…';
         imagePlaceholder.hidden = false;
     } else {
-        image.src = playerOnly ? data.playerImageUrl : data.imageUrl;
+        const imageUrl = new URL(playerOnly ? data.playerImageUrl : data.imageUrl, window.location.href);
+        imageUrl.searchParams.set('pieceTheme', pieceTheme);
+        image.src = imageUrl.href;
         image.hidden = false;
         imagePlaceholder.hidden = true;
     }

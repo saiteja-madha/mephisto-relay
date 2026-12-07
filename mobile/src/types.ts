@@ -1,3 +1,5 @@
+import type { PieceTheme } from './pieceThemes.ts';
+
 export type PlayerColor = 'white' | 'black';
 export type TurnOwner = 'player' | 'opponent';
 
@@ -48,6 +50,7 @@ export type ActiveSession = {
   gameId: string;
   playerColor: PlayerColor;
   playerOnly: boolean;
+  pieceTheme?: PieceTheme;
 };
 
 export type LiveAnalysisProps = {
@@ -63,5 +66,6 @@ export type LiveAnalysisProps = {
   responseLabel: string;
   fen: string;
   showBoard: boolean;
+  pieceTheme?: PieceTheme;
   updatedAt: number;
 };

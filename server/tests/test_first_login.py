@@ -1,11 +1,21 @@
 import unittest
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from server.browser_launcher import cdp_is_reachable, local_cdp_address
 
 
 class FirstLoginTests(unittest.TestCase):
+    def test_login_attach_preserves_existing_browser_defaults(self):
+        from server.scripts.first_login import connect_browser
+        playwright = Mock()
+        args = Mock(cdp_url='http://127.0.0.1:9222')
+        browser = connect_browser(playwright, args)
+        playwright.chromium.connect_over_cdp.assert_called_once_with(
+            args.cdp_url, no_defaults=True,
+        )
+        self.assertIs(browser, playwright.chromium.connect_over_cdp.return_value)
+
     def test_recognizes_local_http_cdp_endpoint(self):
         self.assertEqual(local_cdp_address("http://127.0.0.1:9222"), ("127.0.0.1", 9222))
         self.assertEqual(local_cdp_address("http://localhost:9333"), ("localhost", 9333))

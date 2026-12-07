@@ -1,0 +1,72 @@
+[
+  {
+    "id": "wikipedia",
+    "extension": "svg",
+    "label": "Wikipedia"
+  },
+  {
+    "id": "neo",
+    "extension": "png",
+    "label": "Neo"
+  },
+  {
+    "id": "alpha",
+    "extension": "png",
+    "label": "Alpha"
+  },
+  {
+    "id": "classic",
+    "extension": "png",
+    "label": "Classic"
+  },
+  {
+    "id": "vintage",
+    "extension": "png",
+    "label": "Vintage"
+  },
+  {
+    "id": "book",
+    "extension": "png",
+    "label": "Book"
+  },
+  {
+    "id": "bases",
+    "extension": "png",
+    "label": "Bases"
+  },
+  {
+    "id": "staunty",
+    "extension": "svg",
+    "label": "Staunty"
+  },
+  {
+    "id": "riohacha",
+    "extension": "svg",
+    "label": "Riohacha"
+  },
+  {
+    "id": "newspaper",
+    "extension": "png",
+    "label": "Newspaper"
+  },
+  {
+    "id": "wood",
+    "extension": "png",
+    "label": "Wood"
+  },
+  {
+    "id": "neo-wood",
+    "extension": "png",
+    "label": "Neo-Wood"
+  },
+  {
+    "id": "8-bit",
+    "extension": "png",
+    "label": "8-Bit"
+  },
+  {
+    "id": "three-dee",
+    "extension": "png",
+    "label": "Three-Dee"
+  }
+]

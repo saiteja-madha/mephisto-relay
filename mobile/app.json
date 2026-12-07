@@ -23,6 +23,8 @@
       }
     },
     "plugins": [
+      "./plugins/with-native-live-activity.cjs",
+      ["expo-build-properties", { "ios": { "enableSceneSupport": true } }],
       "expo-dev-client",
       [
         "expo-location",
@@ -41,7 +43,8 @@
           "bundleIdentifier": "com.mephistorelay.mobile.widgets",
           "groupIdentifier": "group.com.mephistorelay.mobile"
         }
-      ]
+      ],
+      "expo-build-properties"
     ],
     "extra": {
       "relayUrl": "http://127.0.0.1:8080"

@@ -31,3 +31,11 @@ export function saveServerUrl(serverUrl: string): Promise<void> {
 export function readServerUrl(): Promise<string | null> {
   return AsyncStorage.getItem(SERVER_URL_KEY);
 }
+
+export function savePieceTheme(theme: string): Promise<void> {
+  return AsyncStorage.setItem('@mephisto-relay/piece-theme', theme);
+}
+
+export function readPieceTheme(): Promise<string | null> {
+  return AsyncStorage.getItem('@mephisto-relay/piece-theme');
+}

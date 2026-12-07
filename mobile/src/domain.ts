@@ -1,3 +1,4 @@
+import { normalizePieceTheme } from './pieceThemes.ts';
 import type { ActiveSession, LiveAnalysisProps, PlayerColor, RelayEvent } from './types.ts';
 
 const INITIAL_FEN = '8/8/8/8/8/8/8/8 w - - 0 1';
@@ -25,6 +26,7 @@ export function absoluteUrl(serverUrl: string, path: string): string {
 
 export function waitingProps(session: ActiveSession): LiveAnalysisProps {
   return {
+    pieceTheme: normalizePieceTheme(session.pieceTheme),
     gameId: session.gameId,
     playerColor: session.playerColor,
     phase: 'waiting',
@@ -73,6 +75,7 @@ export function toLiveAnalysisProps(
   }
 
   return {
+    pieceTheme: normalizePieceTheme(session.pieceTheme),
     gameId: event.gameId ?? session.gameId,
     playerColor: session.playerColor,
     phase: 'analysis',

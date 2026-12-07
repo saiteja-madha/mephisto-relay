@@ -1,5 +1,6 @@
-import { HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { HStack, Image, Rectangle, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
+  aspectRatio,
   background,
   clipShape,
   containerBackground,
@@ -7,8 +8,11 @@ import {
   foregroundStyle,
   frame,
   lineLimit,
+  offset,
+  opacity,
   padding,
   resizable,
+  rotationEffect,
 } from '@expo/ui/swift-ui/modifiers';
 import { createLiveActivity, type LiveActivityEnvironment } from 'expo-widgets';
 
@@ -55,40 +59,73 @@ const ChessAnalysisActivity = (
     });
   });
   const displayCells = props.playerColor === 'black' ? cells.slice().reverse() : cells;
-  const fromSquare = props.bestMove.length >= 4 ? props.bestMove.slice(0, 2) : '';
-  const toSquare = props.bestMove.length >= 4 ? props.bestMove.slice(2, 4) : '';
+  // Keep geometry inside the widget function: Expo serializes this body into
+  // an isolated runtime, so imported application helpers are unavailable here.
+  const MoveArrow = ({ move, color, size, width, head }: { move: string; color: string; size: number; width: number; head: string }) => {
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move) || move.slice(0, 2) === move.slice(2, 4)) return null;
+    const center = (square: string) => {
+      const file = square.charCodeAt(0) - 97;
+      const rank = Number(square[1]) - 1;
+      const column = props.playerColor === 'black' ? 7 - file : file;
+      const row = props.playerColor === 'black' ? rank : 7 - rank;
+      return { x: (column - 3.5) * size, y: (row - 3.5) * size };
+    };
+    const start = center(move.slice(0, 2));
+    const end = center(move.slice(2, 4));
+    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+    // Same square-relative dimensions as the extension's SVG marker.
+    const stroke = size * width;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const from = { x: start.x + dx * size * 0.1, y: start.y + dy * size * 0.1 };
+    const to = { x: end.x - dx * size * 0.4, y: end.y - dy * size * 0.4 };
+    return (
+      <ZStack modifiers={[frame({ width: size * 8, height: size * 8 })]}>
+        <Rectangle modifiers={[
+          foregroundStyle(color),
+          frame({ width: Math.hypot(to.x - from.x, to.y - from.y), height: stroke }),
+          rotationEffect(angle * 180 / Math.PI),
+          offset({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }),
+          opacity(0.4),
+        ]} />
+        <Image assetName={head} modifiers={[
+          resizable(),
+          frame({ width: stroke * 2, height: stroke * 2.5 }),
+          rotationEffect(angle * 180 / Math.PI),
+          offset({ x: to.x + dx * stroke, y: to.y + dy * stroke }),
+          opacity(0.4),
+        ]} />
+      </ZStack>
+    );
+  };
 
   const MiniBoard = ({ size = 13 }: { size?: number }) => (
-    <VStack
-      spacing={0}
-      modifiers={[
-        frame({ width: size * 8, height: size * 8, alignment: 'center' }),
-        clipShape('roundedRectangle', 6),
-      ]}>
-      {Array.from({ length: 8 }, (_, row) => (
-        <HStack key={`rank-${row}-${props.updatedAt}`} spacing={0}>
-          {displayCells.slice(row * 8, row * 8 + 8).map((cell) => {
-            const selected = cell.square === fromSquare || cell.square === toSquare;
-            const squareColor = selected ? '#0284C7' : cell.light ? LIGHT_SQUARE : DARK_SQUARE;
-            return (
-              <ZStack
-                key={`${cell.square}-${cell.piece}-${props.updatedAt}`}
-                modifiers={[
-                  frame({ width: size, height: size, alignment: 'center' }),
-                  background(squareColor),
-                ]}>
+    <ZStack modifiers={[
+      frame({ width: size * 8, height: size * 8, alignment: 'center' }),
+      clipShape('roundedRectangle', 4),
+    ]}>
+      <VStack spacing={0}>
+        {Array.from({ length: 8 }, (_, row) => (
+          <HStack key={`rank-${row}`} spacing={0}>
+            {displayCells.slice(row * 8, row * 8 + 8).map((cell) => (
+              <ZStack key={cell.square} modifiers={[
+                frame({ width: size, height: size, alignment: 'center' }),
+                background(cell.light ? LIGHT_SQUARE : DARK_SQUARE),
+              ]}>
                 {cell.piece ? (
-                  <Image
-                    assetName={PIECES[cell.piece]}
-                    modifiers={[resizable(), frame({ width: size - 1, height: size - 1 })]}
-                  />
+                  <Image assetName={`chess_${props.pieceTheme ?? 'wikipedia'}_${PIECES[cell.piece]}`} modifiers={[
+                    resizable(), aspectRatio({ contentMode: 'fit' }),
+                    frame({ width: size - 1, height: size - 1 }),
+                  ]} />
                 ) : null}
               </ZStack>
-            );
-          })}
-        </HStack>
-      ))}
-    </VStack>
+            ))}
+          </HStack>
+        ))}
+      </VStack>
+      <MoveArrow move={props.responseMove} color="#bf0000" size={size} width={0.225} head="chess_arrow_response" />
+      <MoveArrow move={props.bestMove} color="#004db8" size={size} width={0.25} head="chess_arrow_best" />
+    </ZStack>
   );
 
   const MoveDetails = () => (

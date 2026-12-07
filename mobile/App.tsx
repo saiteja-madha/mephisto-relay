@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -25,6 +26,8 @@ import {
 } from './src/api';
 import { startBackgroundRefresh, stopBackgroundRefresh } from './src/backgroundTask';
 import { BoardImage } from './src/components/BoardImage';
+import { DEFAULT_PIECE_THEME, PIECE_THEMES, normalizePieceTheme, type PieceTheme } from './src/pieceThemes';
+import { PIECE_IMAGES } from './src/pieceImages';
 import {
   normalizeGameInput,
   normalizeServerUrl,
@@ -37,6 +40,8 @@ import {
   updateLiveActivity,
 } from './src/liveActivity';
 import {
+  readPieceTheme,
+  savePieceTheme,
   clearActiveSession,
   readActiveSession,
   readServerUrl,
@@ -52,6 +57,7 @@ import type {
 type RelayEventType = RelayEvent['type'];
 
 const configuredUrl =
+  process.env.EXPO_PUBLIC_RELAY_URL ??
   (Constants.expoConfig?.extra?.relayUrl as string | undefined) ??
   'http://127.0.0.1:8080';
 
@@ -67,6 +73,7 @@ function RelayApp() {
   const [serverUrl, setServerUrl] = useState(configuredUrl);
   const [gameInput, setGameInput] = useState('');
   const [playerColor, setPlayerColor] = useState<PlayerColor>('white');
+  const [pieceTheme, setPieceTheme] = useState<PieceTheme>(DEFAULT_PIECE_THEME);
   const [playerOnly, setPlayerOnly] = useState(false);
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [latestEvent, setLatestEvent] = useState<RelayEvent | null>(null);
@@ -98,6 +105,11 @@ function RelayApp() {
       } else if (event.type === 'stopped') {
         setStatus('Monitoring stopped');
         setStatusKind('idle');
+        eventSourceRef.current?.close();
+        eventSourceRef.current = null;
+        await Promise.allSettled([endLiveActivities(), stopBackgroundRefresh(), clearActiveSession()]);
+        setActiveSession(null);
+        return;
       } else {
         setStatus(event.message ?? 'Connecting to the relay');
         setStatusKind('working');
@@ -124,9 +136,12 @@ function RelayApp() {
       eventSourceRef.current = source;
 
       const listener: EventSourceListener<RelayEventType> = (sourceEvent) => {
+        if (eventSourceRef.current !== source) return;
         if (!('data' in sourceEvent) || !sourceEvent.data) return;
         try {
-          void applyRelayEvent(JSON.parse(sourceEvent.data) as RelayEvent, session);
+          void applyRelayEvent(JSON.parse(sourceEvent.data) as RelayEvent, session).catch((error) => {
+            console.warn('[SSE] could not apply relay event', error);
+          });
         } catch (error) {
           console.warn('[SSE] invalid relay event', error);
         }
@@ -154,10 +169,11 @@ function RelayApp() {
 
   useEffect(() => {
     let mounted = true;
-    void Promise.all([readServerUrl(), readActiveSession()]).then(
-      async ([storedServerUrl, storedSession]) => {
+    void Promise.all([readServerUrl(), readActiveSession(), readPieceTheme()]).then(
+      async ([storedServerUrl, storedSession, storedTheme]) => {
         if (!mounted) return;
         if (storedServerUrl) setServerUrl(storedServerUrl);
+        setPieceTheme(normalizePieceTheme(storedSession ? storedSession.pieceTheme : storedTheme));
         if (!storedSession) return;
 
         setActiveSession(storedSession);
@@ -173,6 +189,17 @@ function RelayApp() {
           if (event.type !== 'stopped') connectEvents(storedSession);
         } catch (error) {
           if (!mounted) return;
+          if (error instanceof RelayRequestError && error.status === 404) {
+            await Promise.allSettled([
+              clearActiveSession(), endLiveActivities(), stopBackgroundRefresh(),
+            ]);
+            if (!mounted) return;
+            setActiveSession(null);
+            setLatestEvent(null);
+            setStatus('No active session — ready to monitor');
+            setStatusKind('idle');
+            return;
+          }
           setStatus(`Could not restore session: ${messageFromError(error)}`);
           setStatusKind('error');
         }
@@ -213,6 +240,7 @@ function RelayApp() {
         gameId: started.gameId,
         playerColor,
         playerOnly,
+        pieceTheme,
       };
       createdSession = session;
       setServerUrl(baseUrl);
@@ -293,6 +321,7 @@ function RelayApp() {
       setGameInput(storedSession.gameId);
       setPlayerColor(storedSession.playerColor);
       setPlayerOnly(storedSession.playerOnly);
+      setPieceTheme(normalizePieceTheme(storedSession.pieceTheme));
       await applyRelayEvent(event, storedSession);
       if (event.type !== 'stopped') connectEvents(storedSession);
     } catch (error) {
@@ -306,11 +335,23 @@ function RelayApp() {
       eventSourceRef.current = null;
       await clearActiveSession();
       await endLiveActivities();
+      await stopBackgroundRefresh();
       setActiveSession(null);
       setLatestEvent(null);
       setStatus('No active session — ready to monitor');
       setStatusKind('idle');
     }
+  };
+
+  const selectPieceTheme = async (theme: PieceTheme) => {
+    setPieceTheme(theme);
+    await savePieceTheme(theme);
+    if (!activeSession) return;
+    const session = { ...activeSession, pieceTheme: theme };
+    setActiveSession(session);
+    await saveActiveSession(session);
+    connectEvents(session);
+    await updateLiveActivity(latestEvent ? toLiveAnalysisProps(latestEvent, session) : waitingProps(session));
   };
 
   const togglePlayerOnly = async (nextValue: boolean) => {
@@ -319,6 +360,7 @@ function RelayApp() {
     const updatedSession = { ...activeSession, playerOnly: nextValue };
     setActiveSession(updatedSession);
     await saveActiveSession(updatedSession);
+    connectEvents(updatedSession);
     if (latestEvent) {
       await updateLiveActivity(toLiveAnalysisProps(latestEvent, updatedSession));
     }
@@ -405,6 +447,19 @@ function RelayApp() {
               })}
             </View>
 
+            <Text style={styles.label}>Piece style</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {PIECE_THEMES.map(theme => (
+                <Pressable key={theme.id} accessibilityRole="button"
+                  accessibilityState={{ selected: pieceTheme === theme.id }}
+                  onPress={() => void selectPieceTheme(theme.id)}
+                  style={[styles.pieceOption, pieceTheme === theme.id && styles.segmentSelected]}>
+                  <Image source={PIECE_IMAGES[theme.id].wn} style={{ width: 38, height: 38 }} resizeMode="contain" />
+                  <Text style={styles.segmentTextSelected}>{theme.label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
             <View style={styles.toggleRow}>
               <View style={styles.toggleCopy}>
                 <Text style={styles.toggleTitle}>Only show my move</Text>
@@ -478,6 +533,7 @@ function RelayApp() {
           </View>
 
           <BoardImage
+            pieceTheme={pieceTheme}
             fen={rendered?.fen ?? null}
             orientation={activeSession?.playerColor ?? playerColor}
             primaryMove={waitingForOpponent ? '' : (rendered?.bestMove ?? '')}
@@ -592,6 +648,7 @@ const styles = StyleSheet.create({
   },
   inputDisabled: { color: '#94A3B8', opacity: 0.72 },
   help: { color: '#718198', fontSize: 11, lineHeight: 16, marginTop: 7 },
+  pieceOption: { alignItems: 'center', padding: 10, marginRight: 6, borderRadius: 12, minWidth: 90 },
   segment: {
     flexDirection: 'row',
     gap: 8,

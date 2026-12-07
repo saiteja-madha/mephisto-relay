@@ -3,17 +3,19 @@ import {
   ActivityIndicator,
   Animated,
   Image,
-  type ImageSourcePropType,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import Svg, { Line, Polygon } from 'react-native-svg';
+import Svg, { Defs, Line, Marker, Path } from 'react-native-svg';
 
 import type { PlayerColor } from '../types';
+import { PIECE_IMAGES } from '../pieceImages';
+import { normalizePieceTheme, type PieceTheme } from '../pieceThemes';
 
 type Props = {
   fen: string | null;
+  pieceTheme?: PieceTheme;
   orientation: PlayerColor;
   primaryMove: string;
   responseMove: string;
@@ -22,22 +24,7 @@ type Props = {
   waiting: boolean;
 };
 
-type PieceCode = keyof typeof PIECES;
-
-const PIECES = {
-  bb: require('../../assets/chess-pieces/bb.png'),
-  bk: require('../../assets/chess-pieces/bk.png'),
-  bn: require('../../assets/chess-pieces/bn.png'),
-  bp: require('../../assets/chess-pieces/bp.png'),
-  bq: require('../../assets/chess-pieces/bq.png'),
-  br: require('../../assets/chess-pieces/br.png'),
-  wb: require('../../assets/chess-pieces/wb.png'),
-  wk: require('../../assets/chess-pieces/wk.png'),
-  wn: require('../../assets/chess-pieces/wn.png'),
-  wp: require('../../assets/chess-pieces/wp.png'),
-  wq: require('../../assets/chess-pieces/wq.png'),
-  wr: require('../../assets/chess-pieces/wr.png'),
-} satisfies Record<string, ImageSourcePropType>;
+type PieceCode = string;
 
 const PIECE_TYPE: Record<string, string> = {
   b: 'b', k: 'k', n: 'n', p: 'p', q: 'q', r: 'r',
@@ -61,7 +48,7 @@ function parseFen(fen: string): Array<PieceCode | null> {
 function parseMove(move: string): [string, string] | null {
   const from = move.slice(0, 2);
   const to = move.slice(2, 4);
-  return /^[a-h][1-8]$/.test(from) && /^[a-h][1-8]$/.test(to) ? [from, to] : null;
+  return /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move) && from !== to ? [from, to] : null;
 }
 
 function squareCenter(square: string, orientation: PlayerColor): [number, number] {
@@ -72,7 +59,8 @@ function squareCenter(square: string, orientation: PlayerColor): [number, number
   return [(column + 0.5) * 12.5, (row + 0.5) * 12.5];
 }
 
-function MoveArrow({ move, color, orientation }: {
+function MoveArrow({ move, color, orientation, width }: {
+  width: number;
   move: string;
   color: string;
   orientation: PlayerColor;
@@ -82,24 +70,27 @@ function MoveArrow({ move, color, orientation }: {
   const [startX, startY] = squareCenter(parsed[0], orientation);
   const [endX, endY] = squareCenter(parsed[1], orientation);
   const angle = Math.atan2(endY - startY, endX - startX);
-  const tipX = endX - Math.cos(angle) * 2.2;
-  const tipY = endY - Math.sin(angle) * 2.2;
-  const wing = 2.4;
-  const back = 5;
-  const points = [
-    `${endX},${endY}`,
-    `${endX - Math.cos(angle) * back + Math.sin(angle) * wing},${endY - Math.sin(angle) * back - Math.cos(angle) * wing}`,
-    `${endX - Math.cos(angle) * back - Math.sin(angle) * wing},${endY - Math.sin(angle) * back + Math.cos(angle) * wing}`,
-  ].join(' ');
+  // Match the extension's draw_move in square units (viewBox is 100×100).
+  const square = 12.5;
+  const x1 = startX + Math.cos(angle) * square * 0.1;
+  const y1 = startY + Math.sin(angle) * square * 0.1;
+  const x2 = endX - Math.cos(angle) * square * 0.4;
+  const y2 = endY - Math.sin(angle) * square * 0.4;
+  const marker = `arrow-${color.slice(1)}`;
   return (
     <>
-      <Line x1={startX} y1={startY} x2={tipX} y2={tipY} stroke={color} strokeWidth="1.45" strokeLinecap="round" />
-      <Polygon points={points} fill={color} />
+      <Defs>
+        <Marker id={marker} markerUnits="strokeWidth" markerWidth={13} markerHeight={13} refX={1} refY={7} orient="auto">
+          <Path d="M1,5.75 L3,7 L1,8.25" fill={color} />
+        </Marker>
+      </Defs>
+      <Line x1={x1} y1={y1} x2={x2} y2={y2} stroke={color}
+        strokeWidth={width * square} strokeLinecap="butt" opacity={0.4} markerEnd={`url(#${marker})`} />
     </>
   );
 }
 
-export function BoardImage({ fen, orientation, primaryMove, responseMove, showBoard, loading, waiting }: Props) {
+export function BoardImage({ fen, pieceTheme, orientation, primaryMove, responseMove, showBoard, loading, waiting }: Props) {
   const opacity = useRef(new Animated.Value(1)).current;
   const pieces = useMemo(() => (fen ? parseFen(fen) : []), [fen]);
   const displayedPieces = orientation === 'white' ? pieces : [...pieces].reverse();
@@ -132,14 +123,14 @@ export function BoardImage({ fen, orientation, primaryMove, responseMove, showBo
           const column = sourceIndex % 8;
           return (
             <View key={index} style={[styles.square, (row + column) % 2 === 0 ? styles.light : styles.dark]}>
-              {piece && <Image source={PIECES[piece]} style={styles.piece} resizeMode="contain" fadeDuration={0} />}
+              {piece && <Image source={PIECE_IMAGES[normalizePieceTheme(pieceTheme)][piece]} style={styles.piece} resizeMode="contain" fadeDuration={0} />}
             </View>
           );
         })}
       </Animated.View>
       <Svg style={StyleSheet.absoluteFill} viewBox="0 0 100 100" pointerEvents="none">
-        <MoveArrow move={responseMove} color="rgba(232, 93, 74, 0.9)" orientation={orientation} />
-        <MoveArrow move={primaryMove} color="rgba(40, 120, 213, 0.92)" orientation={orientation} />
+        <MoveArrow move={responseMove} color="#bf0000" width={0.225} orientation={orientation} />
+        <MoveArrow move={primaryMove} color="#004db8" width={0.25} orientation={orientation} />
       </Svg>
     </View>
   );

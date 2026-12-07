@@ -39,6 +39,11 @@ Find the Mac's Wi-Fi address with `ipconfig getifaddr en0`, then enter `http://<
 phone and Mac must be on the same network. Plain HTTP is permitted for this trusted-LAN development build; use
 HTTPS before exposing the relay elsewhere.
 
+For the existing Cloudflare tunnel forwarding `<your-domain>.com` to port 3001,
+start the relay with `MEPHISTO_PORT=3001 python -m server.app` and enter
+`https://<your-domain>.com` in the app. The browser and Stockfish services must
+also be running. A tunnel `502` means the local relay on port 3001 is unavailable.
+
 ## Install and run
 
 ```bash
@@ -55,7 +60,18 @@ open ios/MephistoRelay.xcworkspace
 ```
 
 Always open the workspace, not the `.xcodeproj`. Before signing for a physical device, replace the application,
-widget, and App Group identifiers in `app.json` with values associated with your Apple account.
+and widget identifiers in `app.json` with values associated with your Apple account.
+
+Personal Team device builds use the native ActivityKit renderer in
+`native/WidgetLiveActivity.swift`. It reads the existing ActivityKit content payload
+directly, so local Live Activities require neither App Groups nor Push Notifications.
+The `with-native-live-activity.cjs` config plugin installs this renderer into the
+Expo Widgets SDK 57 native source and removes those unused entitlements during
+prebuild. Personal Team provisioning still expires after seven days.
+
+Set `EXPO_PUBLIC_RELAY_URL` when building to choose the initial relay address. Saved
+app preferences take precedence. A Release device build includes its JavaScript
+bundle and does not require Metro to remain running.
 
 If Xcode cannot find a destination, install the required iOS platform under **Xcode → Settings → Components**
 and select an available simulator or connected device.
@@ -94,3 +110,46 @@ pnpm test
 pnpm exec expo install --check
 node node_modules/expo-widgets/scripts/build-bundle.mjs .
 ```
+
+### Offline integration checks
+
+`pnpm test` also executes the real widget layout using native-view stand-ins. It
+checks bundled piece references, arrow endpoints and board orientation for white
+and black, promotion/castling/knight moves, invalid moves, player-only behavior,
+and removal of stale graphics in waiting/error/stopped states. It does not verify
+SwiftUI pixels or iOS layout constraints.
+
+The expanded Dynamic Island and Lock Screen board draw blue best-move arrows and
+red response arrows over local PNG pieces. Compact/minimal presentations use text
+and a status icon because a full board would not be readable there. The device build
+renders those sections with native SwiftUI in `native/WidgetLiveActivity.swift`.
+The serialized JavaScript layout remains a compatibility reference for runtime tests.
+
+The server suite includes a fixture-position integration test through the existing
+extension engine handler and relay API. It uses real Stockfish when available and
+skips that test when the executable is missing; no Chess.com login or game ID is
+needed. See [upstream maintenance notes](../UPSTREAM.md) for the verified extension
+baseline and the precise reuse boundary.
+
+Native device validation remains necessary after rebuilding: expand the Island,
+check both colors and arrow directions, toggle player-only during a session, then
+background and stop the app. Offline tests cannot certify background delivery or
+actual Dynamic Island rendering.
+
+Use normal simulator signing with `pnpm ios` or simulator ad hoc signing for
+Xcode command-line builds. The earlier JavaScript renderer needed App Group
+entitlements; the current native renderer reads ActivityKit data directly and
+removes that requirement.
+
+## Piece styles
+
+The **Piece style** strip offers all 14 styles bundled with the extension, with
+Wikipedia as the default. The app remembers the choice and carries it into the
+active session, background updates, and the Lock Screen / expanded Dynamic Island.
+Changing styles does not restart engine analysis. Compact Island content remains
+text and a status icon.
+
+Assets are generated from the extension originals using
+`python3 mobile/scripts/sync-chess-pieces.py`. Rebuild the native application after
+updating these assets so the widget receives its complete image catalog. The web
+UI has an independent saved style preference; extension settings are not synced.

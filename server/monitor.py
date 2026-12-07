@@ -11,7 +11,7 @@ from typing import Optional
 from uuid import uuid4
 
 import chess
-from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from playwright.async_api import Browser, BrowserContext, Error as PlaywrightError, Page, async_playwright
 
 from .domain import GameTarget, build_analysis_payload
 from .browser_launcher import cdp_is_reachable, local_cdp_address
@@ -34,6 +34,7 @@ class MonitoringSession:
     latest_player_svg: Optional[bytes] = None
     image_history: dict[int, bytes] = field(default_factory=dict)
     player_image_history: dict[int, bytes] = field(default_factory=dict)
+    position_history: dict[int, tuple[str, str, str, str]] = field(default_factory=dict)
     version: int = 0
     task: Optional[Future] = None
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -58,22 +59,37 @@ class MonitoringSession:
         with self.lock:
             self.subscribers.discard(subscriber)
 
-    def set_analysis_images(self, image: bytes, player_image: bytes) -> int:
+    def set_analysis_images(
+        self, image: bytes, player_image: bytes,
+        position: Optional[tuple[str, str, str, str]] = None,
+    ) -> int:
         with self.lock:
             self.version += 1
             self.latest_svg = image
             self.latest_player_svg = player_image
+            if position is not None:
+                self.position_history[self.version] = position
             self.image_history[self.version] = image
             self.player_image_history[self.version] = player_image
             while len(self.image_history) > IMAGE_HISTORY_LIMIT:
                 oldest_version = next(iter(self.image_history))
                 del self.image_history[oldest_version]
                 del self.player_image_history[oldest_version]
+                self.position_history.pop(oldest_version, None)
             return self.version
 
     def get_analysis_image(
-        self, version: Optional[int], player_only: bool = False
+        self, version: Optional[int], player_only: bool = False, piece_theme: Optional[str] = None
     ) -> Optional[bytes]:
+        with self.lock:
+            position = self.position_history.get(self.version if version is None else version)
+        if piece_theme is not None and position is not None:
+            fen, orientation, primary, response = position
+            if player_only:
+                side = "white" if fen.split()[1] == "w" else "black"
+                primary = primary if side == orientation else "(none)"
+                response = "(none)"
+            return render_analysis_svg(fen, orientation, primary, response, piece_theme)
         with self.lock:
             if version is None:
                 return self.latest_player_svg if player_only else self.latest_svg
@@ -167,7 +183,7 @@ class PlaywrightMonitor:
             disconnected = asyncio.get_running_loop().create_future()
             try:
                 LOGGER.info("Connecting Playwright to CDP endpoint %s", self.cdp_url)
-                browser = await playwright.chromium.connect_over_cdp(self.cdp_url)
+                browser = await playwright.chromium.connect_over_cdp(self.cdp_url, no_defaults=True)
                 context = browser.contexts[0] if browser.contexts else await browser.new_context()
                 if self.storage_state_path and self.storage_state_path.is_file():
                     LOGGER.info("Loading Chess.com login state from %s", self.storage_state_path)
@@ -228,7 +244,20 @@ class PlaywrightMonitor:
         state = json.loads(self.storage_state_path.read_text())
         cookies = state.get("cookies") or []
         if cookies:
-            await context.add_cookies(cookies)
+            try:
+                await context.add_cookies(cookies)
+            except PlaywrightError as exc:
+                if "Browser context management is not supported" not in str(exc):
+                    raise
+                # Restricted CDP endpoints can expose an existing profile but
+                # reject Storage.setCookies. Keep that profile's login intact;
+                # do not mix saved localStorage with its current cookies.
+                LOGGER.warning(
+                    "CDP browser does not support restoring saved cookies; "
+                    "using its existing login. Sign in to Chess.com in that "
+                    "browser if needed. Saved local storage was not applied."
+                )
+                return
 
         origin_state = {
             item["origin"]: item.get("localStorage") or [] for item in state.get("origins") or []
@@ -326,6 +355,15 @@ class PlaywrightMonitor:
                     result = await asyncio.to_thread(self.engine.analyse, fen)
                     if session.stopped.is_set():
                         break
+                    # Stockfish runs off-thread; the live board can advance while
+                    # it thinks. Never send an old position's arrows to the phone.
+                    current = await page.evaluate("window.MephistoChessComAdapter.snapshot()")
+                    if (not current or current.get("animating")
+                            or self._board_from_snapshot(current).fen() != fen):
+                        last_fen = None
+                        last_failed_at = 0.0
+                        await asyncio.sleep(self.poll_interval)
+                        continue
                     best_move = result.get("bestmove", "(none)")
                     response_move = result.get("threat", "(none)")
                     side_to_move = "white" if board.turn == chess.WHITE else "black"
@@ -348,7 +386,9 @@ class PlaywrightMonitor:
                         player_move,
                         "(none)",
                     )
-                    version = session.set_analysis_images(svg, player_svg)
+                    version = session.set_analysis_images(
+                        svg, player_svg, (fen, session.target.player_color, best_move, response_move)
+                    )
                     lines = result.get("lines") or [{}]
                     payload.update(
                         {

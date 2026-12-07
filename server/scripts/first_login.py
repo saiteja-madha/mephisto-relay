@@ -41,7 +41,7 @@ def parse_args():
 def connect_browser(playwright, args):
     print(f"Connecting to Chromium at {args.cdp_url}", flush=True)
     try:
-        return playwright.chromium.connect_over_cdp(args.cdp_url)
+        return playwright.chromium.connect_over_cdp(args.cdp_url, no_defaults=True)
     except PlaywrightError as first_error:
         raise RuntimeError(
             f"Could not connect to the CDP endpoint {args.cdp_url}. For a local browser, run "

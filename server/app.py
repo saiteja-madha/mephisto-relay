@@ -14,6 +14,7 @@ from flask import (
 )
 
 from .domain import normalize_game_target
+from .svg_renderer import PIECE_THEMES, validate_piece_theme
 from .engine_client import RemoteEngineClient
 from .monitor import MonitoringSession, PlaywrightMonitor, SessionRegistry
 
@@ -60,6 +61,10 @@ def create_app(start_monitor: bool = True) -> Flask:
     @app.get("/assets/<path:filename>")
     def assets(filename):
         return send_from_directory(ROOT / "res", filename)
+
+    @app.get("/api/piece-themes")
+    def piece_themes():
+        return jsonify(list(PIECE_THEMES.values()))
 
     @app.post("/api/sessions")
     def create_session():
@@ -142,7 +147,13 @@ def create_app(start_monitor: bool = True) -> Flask:
         if not session:
             return jsonify({"error": "session not found"}), 404
         version = request.args.get("v", type=int)
-        image = session.get_analysis_image(version)
+        theme = request.args.get("pieceTheme")
+        if theme is not None:
+            try:
+                validate_piece_theme(theme)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+        image = session.get_analysis_image(version, piece_theme=theme)
         if image is None:
             version_requested = version is not None
             message = (
@@ -159,7 +170,13 @@ def create_app(start_monitor: bool = True) -> Flask:
         if not session:
             return jsonify({"error": "session not found"}), 404
         version = request.args.get("v", type=int)
-        image = session.get_analysis_image(version, player_only=True)
+        theme = request.args.get("pieceTheme")
+        if theme is not None:
+            try:
+                validate_piece_theme(theme)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+        image = session.get_analysis_image(version, player_only=True, piece_theme=theme)
         if image is None:
             version_requested = version is not None
             message = (

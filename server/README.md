@@ -9,6 +9,7 @@ publishes named Server-Sent Events. The bundled web monitor consumes the same se
 ## Requirements and installation
 
 - Python 3.11 or newer
+- Playwright 1.60 or newer (CDP attachment uses `no_defaults=True`)
 - A Stockfish executable (`brew install stockfish` on macOS)
 - Playwright Chromium
 
@@ -112,6 +113,8 @@ Event types are `connecting`, `monitoring`, `analysis`, `analysis-error`, `recon
 
 ## Troubleshooting
 
+- **`Browser.setDownloadBehavior: Browser context management is not supported`:** update dependencies with `server/.venv/bin/python -m pip install -r server/requirements.txt` and restart the relay. Both the relay and login helper attach with `no_defaults=True` to preserve the existing browser settings and avoid the unsupported download override.
+- **`Storage.setCookies: Browser context management is not supported`:** restart with the updated relay. It skips saved cookies and local storage for this specific unsupported operation and uses the attached browser's existing login. Sign in to Chess.com directly in that browser if needed; other restore errors still surface.
 - **CDP connection refused:** run `playwright install chromium`, then `server/scripts/launch_browser.py`.
 - **Redirected to login:** rerun `server/scripts/first_login.py` and restart the relay.
 - **Engine request failed:** check `curl http://127.0.0.1:9090/health` and restart the engine process.
@@ -123,3 +126,12 @@ Event types are `connecting`, `monitoring`, `analysis`, `analysis-error`, `recon
 ```bash
 server/.venv/bin/python -m unittest discover -s server/tests -v
 ```
+
+## Piece styles
+
+The web **Piece style** selector uses all 14 of the extension's original sets and
+remembers the browser's choice. It defaults to Wikipedia. Changing the style
+rerenders the same analyzed position without another engine request. The choices
+are exposed by `GET /api/piece-themes`; board image routes accept an optional
+`pieceTheme` query parameter while retaining their `v` position version. Unknown
+styles return 400, and evicted versions retain the existing 409 response.

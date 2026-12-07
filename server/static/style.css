@@ -29,7 +29,7 @@ main {
 h1 { margin: 0 0 24px; font-size: 1.45rem; }
 label, legend { font-weight: 650; }
 
-input[type="text"], input:not([type]) {
+input[type="text"], input:not([type]), #piece-theme {
     width: 100%;
     margin: 8px 0 20px;
     padding: 11px 12px;
@@ -97,3 +97,5 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 @media (max-width: 760px) {
     main { grid-template-columns: 1fr; margin: 16px auto; }
 }
+
+#piece-theme { background: #fff; color: inherit; }

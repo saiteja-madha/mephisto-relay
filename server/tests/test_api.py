@@ -28,6 +28,25 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(session.target.url, "https://www.chess.com/game/123456789")
         self.assertEqual(session.target.opponent_color, "black")
 
+    def test_theme_selection_preserves_version_and_player_only_arrows(self):
+        from server.svg_renderer import render_analysis_svg
+        session_id = self.create_session()
+        session = self.app.extensions['mephisto_registry'].get(session_id)
+        fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+        image = render_analysis_svg(fen, 'white', 'e2e4', 'e7e5')
+        version = session.set_analysis_images(image, image, (fen, 'white', 'e2e4', 'e7e5'))
+        base = f'/api/sessions/{session_id}'
+        response = self.client.get(f'{base}/latest.svg?v={version}&pieceTheme=neo')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'data:image/png;base64,', response.data)
+        self.assertEqual(response.data.count(b'<line '), 2)
+        player = self.client.get(f'{base}/latest-player.svg?v={version}&pieceTheme=wikipedia')
+        self.assertEqual(player.data.count(b'<line '), 1)
+        self.assertEqual(self.client.get(f'{base}/latest.svg?v=999&pieceTheme=neo').status_code, 409)
+        self.assertEqual(self.client.get(f'{base}/latest.svg?pieceTheme=../neo').status_code, 400)
+        self.assertEqual(len(self.client.get('/api/piece-themes').get_json()), 14)
+        self.assertEqual(session.version, version)
+
     def test_invalid_session_request_returns_400(self):
         response = self.client.post(
             "/api/sessions",

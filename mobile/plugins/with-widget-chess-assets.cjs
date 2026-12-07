@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const PIECES = ['bb', 'bk', 'bn', 'bp', 'bq', 'br', 'wb', 'wk', 'wn', 'wp', 'wq', 'wr'];
 const CATALOG = 'ChessPieces.xcassets';
+const THEMES = require('../../res/chesspieces/themes.json');
 
 module.exports = function withWidgetChessAssets(config) {
   config = withDangerousMod(config, ['ios', async (mod) => {
@@ -11,20 +12,31 @@ module.exports = function withWidgetChessAssets(config) {
     await fs.mkdir(catalog, { recursive: true });
     await fs.writeFile(path.join(catalog, 'Contents.json'), JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2));
 
-    for (const piece of PIECES) {
-      const imageSet = path.join(catalog, `${piece}.imageset`);
+    for (const theme of THEMES) {
+      for (const piece of PIECES) {
+        const name = `chess_${theme.id}_${piece}`;
+        const imageSet = path.join(catalog, `${name}.imageset`);
+        await fs.mkdir(imageSet, { recursive: true });
+        await fs.copyFile(
+          path.join(mod.modRequest.projectRoot, 'assets', 'piece-themes', theme.id, `${piece[0]}${piece[1].toUpperCase()}.png`),
+          path.join(imageSet, `${name}.png`),
+        );
+        await fs.writeFile(path.join(imageSet, 'Contents.json'), JSON.stringify({
+          images: [{ filename: `${name}.png`, idiom: 'universal' }],
+          info: { author: 'xcode', version: 1 },
+          properties: { 'template-rendering-intent': 'original' },
+        }, null, 2));
+      }
+    }
+    for (const role of ['best', 'response']) {
+      const name = `chess_arrow_${role}`;
+      const imageSet = path.join(catalog, `${name}.imageset`);
       await fs.mkdir(imageSet, { recursive: true });
-      await fs.copyFile(
-        path.join(mod.modRequest.projectRoot, 'assets', 'chess-pieces', `${piece}.png`),
-        path.join(imageSet, `${piece}.png`),
-      );
+      await fs.copyFile(path.join(mod.modRequest.projectRoot, 'assets', 'arrows', `${role}.png`), path.join(imageSet, `${name}.png`));
       await fs.writeFile(path.join(imageSet, 'Contents.json'), JSON.stringify({
-        images: [
-          { filename: `${piece}.png`, idiom: 'universal', scale: '1x' },
-          { idiom: 'universal', scale: '2x' },
-          { idiom: 'universal', scale: '3x' },
-        ],
+        images: [{ filename: `${name}.png`, idiom: 'universal' }],
         info: { author: 'xcode', version: 1 },
+        properties: { 'template-rendering-intent': 'original' },
       }, null, 2));
     }
     return mod;

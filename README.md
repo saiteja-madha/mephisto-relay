@@ -122,3 +122,9 @@ state, account information, or unsanitized authenticated URLs.
 
 Mephisto Relay is derived from and reuses parts of the
 [original Mephisto browser extension](https://github.com/AlexPetrusca/Mephisto).
+
+## Upstream maintenance
+
+The extension baseline is `d158cc4c046dddc7f54148c49879fe090b53842c` from
+[AlexPetrusca/Mephisto](https://github.com/AlexPetrusca/Mephisto).
+See [UPSTREAM.md](UPSTREAM.md) for the verified commit, reuse boundary, and future comparison commands.
