@@ -1,34 +1,29 @@
+import tempfile
 import unittest
-
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from server.browser_launcher import cdp_is_reachable, local_cdp_address
+from server.scripts.first_login import run_login
 
 
 class FirstLoginTests(unittest.TestCase):
-    def test_login_attach_preserves_existing_browser_defaults(self):
-        from server.scripts.first_login import connect_browser
-        playwright = Mock()
-        args = Mock(cdp_url='http://127.0.0.1:9222')
-        browser = connect_browser(playwright, args)
-        playwright.chromium.connect_over_cdp.assert_called_once_with(
-            args.cdp_url, no_defaults=True,
-        )
-        self.assertIs(browser, playwright.chromium.connect_over_cdp.return_value)
-
-    def test_recognizes_local_http_cdp_endpoint(self):
-        self.assertEqual(local_cdp_address("http://127.0.0.1:9222"), ("127.0.0.1", 9222))
-        self.assertEqual(local_cdp_address("http://localhost:9333"), ("localhost", 9333))
-
-    def test_remote_or_websocket_endpoint_is_not_local(self):
-        self.assertIsNone(local_cdp_address("wss://browser.example.test/cdp"))
-        self.assertIsNone(local_cdp_address("http://browser.example.test:9222"))
-
-    @patch("server.browser_launcher.urlopen")
-    def test_detects_reachable_cdp_endpoint(self, urlopen):
-        urlopen.return_value.__enter__.return_value.status = 200
-        self.assertTrue(cdp_is_reachable("127.0.0.1", 9222))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_login_uses_visible_persistent_profile_and_saves_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / 'profile'
+            output = Path(tmp) / 'state.json'
+            page = Mock(url='https://www.chess.com/home')
+            context = Mock(pages=[page])
+            context.storage_state.side_effect = lambda path: Path(path).write_text('{}')
+            playwright = Mock()
+            playwright.chromium.launch_persistent_context.return_value = context
+            manager = Mock()
+            manager.__enter__ = Mock(return_value=playwright)
+            manager.__exit__ = Mock(return_value=False)
+            with patch('server.scripts.first_login.sync_playwright', return_value=manager), \
+                 patch('builtins.input', return_value=''):
+                run_login(SimpleNamespace(profile=profile, output=output))
+            playwright.chromium.launch_persistent_context.assert_called_once_with(
+                user_data_dir=str(profile.resolve()), headless=False, args=['--mute-audio'])
+            context.close.assert_called_once()
+            self.assertEqual(output.stat().st_mode & 0o777, 0o600)

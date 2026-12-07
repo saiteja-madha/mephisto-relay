@@ -85,7 +85,15 @@ button:disabled { cursor: not-allowed; opacity: .45; }
     background: #e4e0d9;
 }
 
-.board-frame img { display: block; width: 100%; height: 100%; }
+#live-board-wrap { width: 100%; position: relative; }
+#live-board .board-b72b1 { border: 1px solid #b58863; }
+#live-board .white-1e1d7 { background: #eed9b5; }
+#live-board .black-3c85d { background: #b58863; }
+#board-arrows { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); pointer-events: none; }
+#board-arrows path { opacity: .4; visibility: hidden; }
+#best-arrow-line { fill: #004db8; }
+#response-arrow-line { fill: #bf0000; }
+.board-frame [hidden] { display: none; }
 #image-placeholder { color: #777; padding: 20px; text-align: center; }
 .legend { text-align: center; color: #68635d; font-size: .9rem; }
 .legend span { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 5px 0 14px; }

@@ -4,7 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Mephisto Live Monitor</title>
+    <link rel="stylesheet" href="/vendor/chessboard/chessboard.min.css">
     <link rel="stylesheet" href="/static/style.css">
+    <script src="/vendor/jquery.min.js" defer></script>
+    <script src="/vendor/chessboard/chessboard.min.js" defer></script>
     <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -48,7 +51,11 @@
             <strong id="response-move">—</strong>
         </div>
         <div class="board-frame">
-            <img id="analysis-image" alt="The current position and recommended moves" hidden>
+            <div id="live-board-wrap" hidden><div id="live-board" aria-label="Current chess position"></div>
+                <svg id="board-arrows" viewBox="0 0 8 8" aria-hidden="true">
+                    <path id="best-arrow-line"/><path id="response-arrow-line"/>
+                </svg>
+            </div>
             <div id="image-placeholder">The analyzed board will appear here.</div>
         </div>
         <div class="legend">

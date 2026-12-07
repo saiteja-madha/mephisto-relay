@@ -36,6 +36,11 @@ def parse_args():
         default=Path(os.environ.get("MEPHISTO_BROWSER_PROFILE", DEFAULT_PROFILE_PATH)),
         help="Persistent Chromium profile directory",
     )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Show the Chromium window (default: headless); use this for interactive login",
+    )
     return parser.parse_args()
 
 
@@ -49,7 +54,8 @@ def run(args):
 
     host, port = address
     if cdp_is_reachable(host, port):
-        print(f"Chromium is already available at {args.cdp_url}; no new browser was started.")
+        print(f"Chromium is already available at {args.cdp_url}; reusing it. "
+              "Launch flags, including headless and mute, do not change an existing browser.")
         return
 
     with sync_playwright() as playwright:
@@ -58,6 +64,7 @@ def run(args):
             host,
             port,
             args.profile.expanduser().resolve(),
+            headed=args.headed,
         )
     print("Chromium will remain running for first_login.py and server.app.")
 

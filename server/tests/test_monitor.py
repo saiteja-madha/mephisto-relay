@@ -18,42 +18,99 @@ class PositionParsingTests(unittest.TestCase):
         self.assertEqual(board.piece_at(chess.F3).symbol(), "N")
         self.assertEqual(board.piece_at(chess.E5).symbol(), "p")
 
-    def test_falls_back_to_piece_snapshot_for_invalid_san(self):
-        board = PlaywrightMonitor._board_from_snapshot(
-            {
-                "moves": ["not-a-move"],
-                "pieces": [
-                    {"color": "w", "type": "k", "square": "e1"},
-                    {"color": "b", "type": "k", "square": "e8"},
-                    {"color": "b", "type": "q", "square": "a3"},
-                ],
-                "turn": "white",
-            }
-        )
-        self.assertEqual(board.turn, chess.WHITE)
-        self.assertEqual(board.piece_at(chess.A3).symbol(), "q")
+    def test_rejects_invalid_history_and_mismatched_board(self):
+        with self.assertRaises(ValueError):
+            PlaywrightMonitor._board_from_snapshot({"moves": ["not-a-move"], "pieces": []})
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            PlaywrightMonitor._board_from_snapshot({
+                "moves": ["e4"],
+                "pieces": [{"color": "w", "type": "k", "square": "e1"}],
+            })
 
 
 class RelayPollingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_monitor_attach_preserves_existing_browser_defaults(self):
+    async def test_cancel_during_navigation_closes_only_managed_tab(self):
+        import asyncio
         from pathlib import Path
         from unittest.mock import AsyncMock, Mock
+        from server.domain import normalize_game_target
+        from server.monitor import MonitoringSession
 
-        monitor = PlaywrightMonitor('http://127.0.0.1:9222', Mock(), Path('unused'))
-        browser = Mock(contexts=[Mock()])
+        session = MonitoringSession(normalize_game_target('fixture', 'white'))
+        entered = asyncio.Event()
+        page = Mock()
+        page.add_init_script = AsyncMock()
+        page.close = AsyncMock()
+        async def navigate(*args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+        page.goto = AsyncMock(side_effect=navigate)
+        other_page = Mock(close=AsyncMock())
+        context = Mock(new_page=AsyncMock(return_value=page), pages=[other_page])
+        monitor = PlaywrightMonitor(Mock(), Path('unused'), Path('profile'))
+        monitor._acquire_page = context.new_page
+        async def release_page(page):
+            await page.close()
+        monitor._release_page = AsyncMock(side_effect=release_page)
+        task = asyncio.create_task(monitor._monitor_session(session))
+        await entered.wait()
+        session.stopped.set()
+        task.cancel()
+        await task
+        page.close.assert_awaited_once()
+        other_page.close.assert_not_awaited()
+        self.assertTrue(session.closed.is_set())
 
-        def disconnect(_event, callback):
-            monitor._shutdown.set()
-            callback()
+    async def test_cancel_while_creating_tab_still_closes_it(self):
+        import asyncio
+        from pathlib import Path
+        from unittest.mock import AsyncMock, Mock
+        from server.domain import normalize_game_target
+        from server.monitor import MonitoringSession
 
-        browser.on.side_effect = disconnect
-        playwright = Mock()
-        playwright.chromium.connect_over_cdp = AsyncMock(return_value=browser)
-        await monitor._maintain_connection(playwright)
-        playwright.chromium.connect_over_cdp.assert_awaited_once_with(
-            monitor.cdp_url, no_defaults=True,
-        )
-        playwright.chromium.connect_over_cdp.assert_awaited_once()
+        session = MonitoringSession(normalize_game_target('fixture', 'white'))
+        started, release = asyncio.Event(), asyncio.Event()
+        page = Mock(close=AsyncMock())
+        async def new_page():
+            started.set()
+            await release.wait()
+            return page
+        monitor = PlaywrightMonitor(Mock(), Path('unused'), Path('profile'))
+        monitor._acquire_page = AsyncMock(side_effect=new_page)
+        async def release_page(page):
+            await page.close()
+        monitor._release_page = AsyncMock(side_effect=release_page)
+        task = asyncio.create_task(monitor._monitor_session(session))
+        await started.wait()
+        session.stopped.set()
+        task.cancel()
+        release.set()
+        await task
+        page.close.assert_awaited_once()
+        self.assertTrue(session.closed.is_set())
+
+    async def test_closed_game_tab_stops_instead_of_reopening(self):
+        from pathlib import Path
+        from unittest.mock import AsyncMock, Mock
+        from server.domain import normalize_game_target
+        from server.monitor import MonitoringSession
+
+        session = MonitoringSession(normalize_game_target('fixture', 'white'))
+        page = Mock(is_closed=Mock(return_value=True))
+        page.add_init_script = AsyncMock()
+        page.goto = AsyncMock(side_effect=RuntimeError('target closed'))
+        page.close = AsyncMock()
+        context = Mock(new_page=AsyncMock(return_value=page))
+        monitor = PlaywrightMonitor(Mock(), Path('unused'), Path('profile'))
+        monitor._acquire_page = context.new_page
+        async def release_page(page):
+            await page.close()
+        monitor._release_page = AsyncMock(side_effect=release_page)
+        await monitor._monitor_session(session)
+        self.assertTrue(session.stopped.is_set())
+        self.assertTrue(session.closed.is_set())
+        self.assertEqual(session.latest_event['type'], 'stopped')
+        context.new_page.assert_awaited_once()
 
     async def test_discards_analysis_when_position_changes_during_engine_work(self):
         from pathlib import Path
@@ -67,7 +124,7 @@ class RelayPollingTests(unittest.IsolatedAsyncioTestCase):
             {'bestmove': 'e2e4', 'threat': 'e7e5'},
             {'bestmove': 'e7e5', 'threat': 'g1f3'},
         ]
-        monitor = PlaywrightMonitor('unused', engine, Path('unused'), poll_interval=0)
+        monitor = PlaywrightMonitor(engine, Path('unused'), Path('profile'), poll_interval=0)
         page = Mock()
         page.evaluate = AsyncMock(side_effect=[
             {'moves': [], 'pieces': []},
@@ -92,6 +149,89 @@ class RelayPollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.version, 1)
         self.assertIn(b'<svg', session.latest_svg)
 
+    async def test_polls_during_slow_analysis_and_skips_intermediate_positions(self):
+        import asyncio
+        import threading
+        from pathlib import Path
+        from unittest.mock import AsyncMock, Mock
+        from server.domain import normalize_game_target
+        from server.monitor import MonitoringSession
+
+        session = MonitoringSession(normalize_game_target('fixture', 'white'))
+        first_started = threading.Event()
+        release_first = threading.Event()
+        snapshots = [{'moves': [], 'pieces': []}]
+        analysed = []
+        def analyse(fen):
+            analysed.append(fen)
+            if len(analysed) == 1:
+                first_started.set()
+                if not release_first.wait(3):
+                    raise RuntimeError('test timed out')
+                return {'bestmove': 'e2e4', 'threat': 'e7e5'}
+            return {'bestmove': 'g1f3', 'threat': 'b8c6'}
+        engine = Mock(analyse=analyse)
+        monitor = PlaywrightMonitor(engine, Path('unused'), Path('profile'), poll_interval=0.005)
+        page = Mock(evaluate=AsyncMock(side_effect=lambda *args: snapshots[0]))
+        subscriber = session.subscribe()
+        subscriber.get_nowait()
+        task = asyncio.create_task(monitor._poll_page(session, page))
+        try:
+            self.assertTrue(await asyncio.to_thread(first_started.wait, 2))
+            snapshots[0] = {'moves': ['e4'], 'pieces': []}
+            async def wait_for_position(ply):
+                while True:
+                    event = await asyncio.to_thread(subscriber.get, True, 2)
+                    if event['type'] == 'position' and len(event['positions']) == ply:
+                        return event
+            await asyncio.wait_for(wait_for_position(1), 2)
+            snapshots[0] = {'moves': ['e4', 'e5'], 'pieces': []}
+            latest = await asyncio.wait_for(wait_for_position(2), 2)
+            self.assertEqual(len(analysed), 1, 'should not start parallel engine requests')
+            release_first.set()
+            async def wait_for_analysis():
+                while True:
+                    event = await asyncio.to_thread(subscriber.get, True, 2)
+                    if event['type'] == 'analysis':
+                        return event
+            result = await asyncio.wait_for(wait_for_analysis(), 3)
+            self.assertEqual(result['fen'], latest['fen'])
+            self.assertEqual(result['primaryMove'], 'g1f3')
+            self.assertEqual(len(analysed), 2)
+            self.assertEqual(analysed[-1], latest['fen'])
+        finally:
+            release_first.set()
+            session.stopped.set()
+            await asyncio.wait_for(task, 2)
+
+    async def test_position_published_before_analysis_without_replacing_restorable_event(self):
+        from pathlib import Path
+        from unittest.mock import AsyncMock, Mock
+        from server.domain import normalize_game_target
+        from server.monitor import MonitoringSession
+
+        session = MonitoringSession(normalize_game_target('fixture', 'white'))
+        subscriber = session.subscribe()
+        subscriber.get_nowait()
+        engine = Mock()
+        def analyse(fen):
+            event = subscriber.get_nowait()
+            self.assertEqual(event['type'], 'position')
+            self.assertEqual(event['fen'], fen)
+            self.assertEqual(event['positions'][-1], fen)
+            self.assertEqual(session.latest_event['type'], 'connecting')
+            return {'bestmove': 'e7e5', 'threat': 'g1f3'}
+        engine.analyse.side_effect = analyse
+        monitor = PlaywrightMonitor(engine, Path('unused'), Path('profile'), poll_interval=0)
+        page = Mock(evaluate=AsyncMock(return_value={'moves': ['e4'], 'pieces': []}))
+        publish = session.publish
+        def stop_after_analysis(event):
+            publish(event)
+            session.stopped.set()
+        session.publish = stop_after_analysis
+        await monitor._poll_page(session, page)
+        self.assertEqual(session.latest_event['type'], 'analysis')
+
     async def test_retries_when_animation_finishes_on_the_same_position(self):
         from pathlib import Path
         from unittest.mock import AsyncMock, Mock
@@ -101,7 +241,7 @@ class RelayPollingTests(unittest.IsolatedAsyncioTestCase):
         session = MonitoringSession(normalize_game_target('fixture', 'white'))
         engine = Mock()
         engine.analyse.return_value = {'bestmove': 'e2e4', 'threat': 'e7e5'}
-        monitor = PlaywrightMonitor('unused', engine, Path('unused'), poll_interval=0)
+        monitor = PlaywrightMonitor(engine, Path('unused'), Path('profile'), poll_interval=0)
         snapshot = {'moves': [], 'pieces': []}
         page = Mock(evaluate=AsyncMock(side_effect=[
             snapshot, {**snapshot, 'animating': True}, snapshot, snapshot,

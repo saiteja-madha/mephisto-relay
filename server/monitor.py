@@ -11,10 +11,9 @@ from typing import Optional
 from uuid import uuid4
 
 import chess
-from playwright.async_api import Browser, BrowserContext, Error as PlaywrightError, Page, async_playwright
+from playwright.async_api import BrowserContext, Page, async_playwright
 
 from .domain import GameTarget, build_analysis_payload
-from .browser_launcher import cdp_is_reachable, local_cdp_address
 from .engine_client import LocalEngineClient, RemoteEngineClient
 from .svg_renderer import render_analysis_svg
 
@@ -28,6 +27,7 @@ class MonitoringSession:
     target: GameTarget
     id: str = field(default_factory=lambda: uuid4().hex)
     stopped: threading.Event = field(default_factory=threading.Event)
+    closed: threading.Event = field(default_factory=threading.Event)
     subscribers: set[Queue] = field(default_factory=set)
     latest_event: dict = field(default_factory=lambda: {"type": "connecting"})
     latest_svg: Optional[bytes] = None
@@ -45,6 +45,15 @@ class MonitoringSession:
             self.latest_event = event
             subscribers = tuple(self.subscribers)
         LOGGER.debug("Session %s event: %s", self.id, event)
+        for subscriber in subscribers:
+            subscriber.put(event)
+
+    def publish_position(self, event: dict):
+        # Position updates are transient: mobile clients restoring the latest
+        # event continue to receive the last complete analysis.
+        event = {**event, "sessionId": self.id, "timestamp": int(time.time() * 1000)}
+        with self.lock:
+            subscribers = tuple(self.subscribers)
         for subscriber in subscribers:
             subscriber.put(event)
 
@@ -118,30 +127,23 @@ class SessionRegistry:
 
 
 class PlaywrightMonitor:
-    """Owns one always-on CDP connection and all monitored game tabs."""
+    """Share one persistent Chromium profile among active game pages."""
 
-    def __init__(
-        self,
-        cdp_url: str,
-        engine: LocalEngineClient | RemoteEngineClient,
-        adapter_path: Path,
-        storage_state_path: Optional[Path] = None,
-        poll_interval: float = 0.25,
-    ):
-        self.cdp_url = cdp_url
+    def __init__(self, engine: LocalEngineClient | RemoteEngineClient, adapter_path: Path,
+                 profile_path: Path, headless: bool = True, poll_interval: float = 0.25):
         self.engine = engine
         self.adapter_path = adapter_path
-        self.storage_state_path = storage_state_path
+        self.profile_path = profile_path
+        self.headless = headless
         self.poll_interval = poll_interval
-        self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
+        self._playwright = None
+        self._context_lock = None
+        self._pages = set()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._started = threading.Event()
         self._shutdown = threading.Event()
-        self._attach_failures = 0
-        self._thread = threading.Thread(
-            target=self._thread_main, name="playwright-monitor", daemon=True
-        )
+        self._thread = threading.Thread(target=self._thread_main, name="playwright-monitor", daemon=True)
 
     def start(self):
         if self._thread.is_alive():
@@ -152,282 +154,240 @@ class PlaywrightMonitor:
 
     def start_session(self, session: MonitoringSession):
         self.start()
-        session.publish(
-            {
-                "type": "connecting",
-                "gameId": session.target.game_id,
-                "message": "Waiting for the Playwright browser connection",
-            }
-        )
+        session.publish({"type": "connecting", "gameId": session.target.game_id,
+                         "message": "Opening the game in Chromium"})
         session.task = asyncio.run_coroutine_threadsafe(self._monitor_session(session), self._loop)
+
+    def stop_session(self, session: MonitoringSession, timeout: float = 10) -> bool:
+        session.stopped.set()
+        if session.task is None:
+            session.closed.set()
+            return True
+        session.task.cancel()
+        return session.closed.wait(timeout)
 
     def close(self):
         self._shutdown.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=10)
+            if self._thread.is_alive():
+                LOGGER.warning("Timed out waiting for monitor shutdown")
 
     def _thread_main(self):
         asyncio.run(self._run())
 
     async def _run(self):
         self._loop = asyncio.get_running_loop()
-        self._started.set()
+        self._context_lock = asyncio.Lock()
         async with async_playwright() as playwright:
-            connection_task = asyncio.create_task(self._maintain_connection(playwright))
-            while not self._shutdown.is_set():
-                await asyncio.sleep(0.25)
-            connection_task.cancel()
-            await asyncio.gather(connection_task, return_exceptions=True)
-
-    async def _maintain_connection(self, playwright):
-        retry_delay = 1
-        while not self._shutdown.is_set():
-            disconnected = asyncio.get_running_loop().create_future()
+            self._playwright = playwright
+            self._started.set()
             try:
-                LOGGER.info("Connecting Playwright to CDP endpoint %s", self.cdp_url)
-                browser = await playwright.chromium.connect_over_cdp(self.cdp_url, no_defaults=True)
-                context = browser.contexts[0] if browser.contexts else await browser.new_context()
-                if self.storage_state_path and self.storage_state_path.is_file():
-                    LOGGER.info("Loading Chess.com login state from %s", self.storage_state_path)
-                    await self._load_storage_state(context)
-                else:
-                    LOGGER.warning(
-                        "No saved Chess.com login state found at %s; using the browser's default context",
-                        self.storage_state_path,
-                    )
-                self._context = context
-                self._browser = browser
-                self._attach_failures = 0
-                retry_delay = 1
-                LOGGER.info("Playwright CDP connection established")
-
-                def on_disconnected(*_):
-                    if not disconnected.done():
-                        disconnected.set_result(None)
-
-                browser.on("disconnected", on_disconnected)
-                await disconnected
-                LOGGER.warning("Playwright CDP connection disconnected")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self._attach_failures += 1
-                local_address = local_cdp_address(self.cdp_url)
-                endpoint_reachable = bool(
-                    local_address and await asyncio.to_thread(cdp_is_reachable, *local_address)
-                )
-                if endpoint_reachable:
-                    LOGGER.warning(
-                        "CDP endpoint is reachable, but Playwright attach attempt %s failed (%s); retrying",
-                        self._attach_failures,
-                        exc,
-                    )
-                elif local_address:
-                    LOGGER.error(
-                        "CDP endpoint %s is unavailable; run `python server/scripts/launch_browser.py` "
-                        "and leave that browser running",
-                        self.cdp_url,
-                    )
-                else:
-                    LOGGER.error(
-                        "Unable to connect to remote Playwright CDP endpoint %s (%s)",
-                        self.cdp_url,
-                        exc,
-                    )
+                while not self._shutdown.is_set():
+                    await asyncio.sleep(0.1)
             finally:
-                self._browser = None
+                tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if self._context:
+                    await self._context.close()
                 self._context = None
+                self._playwright = None
 
-            if not self._shutdown.is_set():
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(retry_delay * 2, 15)
-
-    async def _load_storage_state(self, context: BrowserContext):
-        state = json.loads(self.storage_state_path.read_text())
-        cookies = state.get("cookies") or []
-        if cookies:
-            try:
-                await context.add_cookies(cookies)
-            except PlaywrightError as exc:
-                if "Browser context management is not supported" not in str(exc):
-                    raise
-                # Restricted CDP endpoints can expose an existing profile but
-                # reject Storage.setCookies. Keep that profile's login intact;
-                # do not mix saved localStorage with its current cookies.
-                LOGGER.warning(
-                    "CDP browser does not support restoring saved cookies; "
-                    "using its existing login. Sign in to Chess.com in that "
-                    "browser if needed. Saved local storage was not applied."
+    async def _acquire_page(self):
+        async with self._context_lock:
+            if self._context is None:
+                self.profile_path.mkdir(parents=True, exist_ok=True)
+                context = await self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(self.profile_path), headless=self.headless,
+                    args=["--mute-audio"],
                 )
-                return
+                self._context = context
+                # This dedicated profile only needs login state. Do not keep
+                # tabs restored from a previous browser run.
+                initial_pages = list(context.pages)
+                if initial_pages:
+                    anchor = next((page for page in initial_pages if page.url == "about:blank"), initial_pages[0])
+                    if anchor.url != "about:blank":
+                        await anchor.goto("about:blank")
+                    for old_page in initial_pages:
+                        if old_page is not anchor:
+                            await old_page.close()
+                def on_close(*_):
+                    if self._context is context:
+                        self._context = None
+                context.on("close", on_close)
+            context = self._context
+            # Playwright creates an initial blank page. Reuse it for the first
+            # game rather than opening an extra window.
+            available = [page for page in context.pages if page not in self._pages and page.url == "about:blank"]
+            page = available[0] if available else await context.new_page()
+            self._pages.add(page)
+            return page
 
-        origin_state = {
-            item["origin"]: item.get("localStorage") or [] for item in state.get("origins") or []
-        }
-        if origin_state:
-            serialized_state = json.dumps(origin_state)
-            await context.add_init_script(script=f"""
-                (() => {{
-                    const states = {serialized_state};
-                    for (const item of (states[window.location.origin] || [])) {{
-                        window.localStorage.setItem(item.name, item.value);
-                    }}
-                }})();
-            """)
-
-    async def _wait_for_browser(self, session: MonitoringSession) -> Optional[Browser]:
-        while not session.stopped.is_set() and not self._shutdown.is_set():
-            if self._browser and self._browser.is_connected():
-                return self._browser
-            await asyncio.sleep(0.25)
-        return None
+    async def _release_page(self, page):
+        async with self._context_lock:
+            self._pages.discard(page)
+            try:
+                if not page.is_closed():
+                    await page.close()
+            finally:
+                if not self._pages and self._context is not None:
+                    context, self._context = self._context, None
+                    await context.close()
 
     async def _monitor_session(self, session: MonitoringSession):
-        page = None
-        while not session.stopped.is_set() and not self._shutdown.is_set():
-            browser = await self._wait_for_browser(session)
-            if not browser:
-                break
-            try:
-                context = self._context
-                if not context:
-                    await asyncio.sleep(0.25)
-                    continue
-                page = await context.new_page()
-                LOGGER.info("Session %s opening %s", session.id, session.target.url)
-                await page.add_init_script(path=str(self.adapter_path))
-                await page.goto(session.target.url, wait_until="domcontentloaded", timeout=45_000)
-                await page.wait_for_function(
-                    "window.MephistoChessComAdapter && window.MephistoChessComAdapter.getBoard()",
-                    timeout=45_000,
-                )
-                session.publish(
-                    {
-                        "type": "monitoring",
-                        "gameId": session.target.game_id,
-                        "playerColor": session.target.player_color,
-                        "opponentColor": session.target.opponent_color,
-                        "message": "Game detected; waiting for analysis",
-                    }
-                )
-                await self._poll_page(session, page)
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                if not session.stopped.is_set():
-                    LOGGER.exception("Session %s monitor failed", session.id)
-                    session.publish(
-                        {
-                            "type": "reconnecting",
-                            "message": f"Browser monitor interrupted: {exc}",
-                        }
-                    )
-                    await asyncio.sleep(1)
-            finally:
-                if page:
+        try:
+            while not session.stopped.is_set() and not self._shutdown.is_set():
+                page = None
+                try:
+                    # If cancelled mid-launch, finish acquiring the page and
+                    # release it; otherwise a browser or page could leak.
+                    creation = asyncio.create_task(self._acquire_page())
                     try:
-                        await page.close()
-                    except Exception:
-                        LOGGER.debug(
-                            "Unable to close page for session %s",
-                            session.id,
-                            exc_info=True,
-                        )
-                    page = None
-
-        session.publish({"type": "stopped", "message": "Monitoring stopped"})
+                        page = await asyncio.shield(creation)
+                    except asyncio.CancelledError:
+                        try:
+                            page = await creation
+                        except Exception:
+                            pass
+                        raise
+                    LOGGER.info("Session %s opening %s", session.id, session.target.url)
+                    await page.add_init_script(path=str(self.adapter_path))
+                    await page.goto(session.target.url, wait_until="domcontentloaded", timeout=45_000)
+                    await page.wait_for_function(
+                        "window.MephistoChessComAdapter && window.MephistoChessComAdapter.getBoard()",
+                        timeout=45_000,
+                    )
+                    session.publish({"type": "monitoring", "gameId": session.target.game_id,
+                                     "playerColor": session.target.player_color,
+                                     "opponentColor": session.target.opponent_color,
+                                     "message": "Game detected; waiting for analysis"})
+                    await self._poll_page(session, page)
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    if page and page.is_closed():
+                        session.stopped.set()
+                        LOGGER.info("Session %s stopped because its game tab was closed", session.id)
+                        break
+                    if not session.stopped.is_set():
+                        LOGGER.exception("Session %s monitor failed", session.id)
+                        session.publish({"type": "reconnecting", "message": f"Browser monitor interrupted: {exc}"})
+                        await asyncio.sleep(1)
+                finally:
+                    if page:
+                        try:
+                            await self._release_page(page)
+                        except Exception:
+                            LOGGER.exception("Unable to close page for session %s", session.id)
+            session.publish({"type": "stopped", "message": "Monitoring stopped"})
+        finally:
+            session.closed.set()
 
     async def _poll_page(self, session: MonitoringSession, page: Page):
-        last_fen = None
+        current_board = None
+        current_fen = None
+        last_submitted = None
         last_failed_at = 0.0
-        while not session.stopped.is_set():
-            snapshot = await page.evaluate("window.MephistoChessComAdapter.snapshot()")
-            if not snapshot or snapshot.get("animating"):
-                await asyncio.sleep(self.poll_interval)
-                continue
+        analysis_task = None
+        analysed_fen = None
+        snapshot_valid = False
+        try:
+            while not session.stopped.is_set():
+                snapshot = await page.evaluate("window.MephistoChessComAdapter.snapshot()")
+                snapshot_valid = False
+                if snapshot and not snapshot.get("animating"):
+                    try:
+                        board = self._board_from_snapshot(snapshot)
+                    except ValueError:
+                        pass  # Wait for move history and piece DOM to agree.
+                    else:
+                        fen = board.fen()
+                        snapshot_valid = True
+                        if fen != current_fen:
+                            current_board, current_fen = board, fen
+                            last_failed_at = 0.0
+                            replay = chess.Board()
+                            positions = []
+                            for move in board.move_stack:
+                                replay.push(move)
+                                positions.append(replay.fen())
+                            session.publish_position({
+                                "type": "position", "gameId": session.target.game_id,
+                                "playerColor": session.target.player_color, "fen": fen,
+                                "positions": positions if positions and replay.fen() == fen else [],
+                            })
 
-            board = self._board_from_snapshot(snapshot)
-            fen = board.fen()
-            retry_failed = (
-                fen == last_fen and last_failed_at > 0 and time.monotonic() - last_failed_at >= 5
-            )
-            if fen != last_fen or retry_failed:
-                last_fen = fen
-                try:
-                    result = await asyncio.to_thread(self.engine.analyse, fen)
-                    if session.stopped.is_set():
-                        break
-                    # Stockfish runs off-thread; the live board can advance while
-                    # it thinks. Never send an old position's arrows to the phone.
-                    current = await page.evaluate("window.MephistoChessComAdapter.snapshot()")
-                    if (not current or current.get("animating")
-                            or self._board_from_snapshot(current).fen() != fen):
-                        last_fen = None
-                        last_failed_at = 0.0
-                        await asyncio.sleep(self.poll_interval)
-                        continue
-                    best_move = result.get("bestmove", "(none)")
-                    response_move = result.get("threat", "(none)")
-                    side_to_move = "white" if board.turn == chess.WHITE else "black"
-                    payload = build_analysis_payload(
-                        session.target,
-                        side_to_move,
-                        best_move,
-                        response_move,
-                    )
-                    svg = render_analysis_svg(
-                        fen,
-                        session.target.player_color,
-                        best_move,
-                        response_move,
-                    )
-                    player_move = best_move if payload["turn"] == "player" else "(none)"
-                    player_svg = render_analysis_svg(
-                        fen,
-                        session.target.player_color,
-                        player_move,
-                        "(none)",
-                    )
-                    version = session.set_analysis_images(
-                        svg, player_svg, (fen, session.target.player_color, best_move, response_move)
-                    )
-                    lines = result.get("lines") or [{}]
-                    payload.update(
-                        {
-                            "fen": fen,
-                            "imageUrl": f"/api/sessions/{session.id}/latest.svg?v={version}",
-                            "playerImageUrl": f"/api/sessions/{session.id}/latest-player.svg?v={version}",
-                            "evaluation": lines[0],
-                        }
-                    )
-                    session.publish(payload)
+                if analysis_task is not None and analysis_task.done():
+                    finished, finished_fen = analysis_task, analysed_fen
+                    analysis_task = None
+                    try:
+                        result = finished.result()
+                    except Exception as exc:
+                        if finished_fen == current_fen and snapshot_valid:
+                            last_failed_at = time.monotonic()
+                            LOGGER.warning("Session %s analysis failed: %s", session.id, exc)
+                            session.publish({"type": "analysis-error", "message": str(exc), "retrying": True})
+                        elif finished_fen == current_fen:
+                            # Retry when an inconsistent board becomes valid again.
+                            last_submitted = None
+                    else:
+                        if finished_fen == current_fen and snapshot_valid and not session.stopped.is_set():
+                            self._publish_analysis(session, current_board, current_fen, result)
+                            last_failed_at = 0.0
+                        elif finished_fen == current_fen:
+                            # A transiently inconsistent snapshot requires a fresh
+                            # search once the board is valid again.
+                            last_submitted = None
+
+                retry = last_failed_at and time.monotonic() - last_failed_at >= 5
+                if (analysis_task is None and snapshot_valid and current_fen is not None
+                        and (current_fen != last_submitted or retry)):
+                    analysed_fen = current_fen
+                    last_submitted = current_fen
                     last_failed_at = 0.0
-                    LOGGER.info(
-                        "Session %s: %s to move, %s then %s",
-                        session.id,
-                        side_to_move,
-                        best_move,
-                        response_move,
-                    )
-                except Exception as exc:
-                    last_failed_at = time.monotonic()
-                    LOGGER.exception("Session %s analysis failed", session.id)
-                    session.publish(
-                        {
-                            "type": "analysis-error",
-                            "message": str(exc),
-                            "retrying": True,
-                        }
-                    )
-            await asyncio.sleep(self.poll_interval)
+                    analysis_task = asyncio.create_task(asyncio.to_thread(self.engine.analyse, current_fen))
+
+                await asyncio.sleep(self.poll_interval)
+        finally:
+            if analysis_task is not None:
+                # Cancellation stops publication; the worker thread may finish
+                # its current UCI/HTTP request and is not replaced per move.
+                analysis_task.cancel()
+                await asyncio.gather(analysis_task, return_exceptions=True)
+
+    def _publish_analysis(self, session: MonitoringSession, board: chess.Board, fen: str, result: dict):
+        best_move = result.get("bestmove", "(none)")
+        response_move = result.get("threat", "(none)")
+        side_to_move = "white" if board.turn == chess.WHITE else "black"
+        payload = build_analysis_payload(session.target, side_to_move, best_move, response_move)
+        svg = render_analysis_svg(fen, session.target.player_color, best_move, response_move)
+        player_move = best_move if payload["turn"] == "player" else "(none)"
+        player_svg = render_analysis_svg(fen, session.target.player_color, player_move, "(none)")
+        version = session.set_analysis_images(
+            svg, player_svg, (fen, session.target.player_color, best_move, response_move)
+        )
+        lines = result.get("lines") or [{}]
+        payload.update({
+            "fen": fen,
+            "imageUrl": f"/api/sessions/{session.id}/latest.svg?v={version}",
+            "playerImageUrl": f"/api/sessions/{session.id}/latest-player.svg?v={version}",
+            "evaluation": lines[0],
+        })
+        session.publish(payload)
+        LOGGER.info("Session %s: %s to move, %s then %s", session.id, side_to_move, best_move, response_move)
 
     @staticmethod
     def _board_from_snapshot(snapshot: dict) -> chess.Board:
         board = chess.Board()
-        try:
-            for notation in snapshot.get("moves", []):
-                if notation in {"1-0", "0-1", "1/2-1/2", "*"}:
-                    continue
-                board.push_san(notation)
-            pieces = snapshot.get("pieces") or []
+        for notation in snapshot.get("moves", []):
+            if notation in {"1-0", "0-1", "1/2-1/2", "*"}:
+                continue
+            board.push_san(notation)
+        pieces = snapshot.get("pieces") or []
+        if pieces:
             expected = {
                 chess.parse_square(item["square"]): (
                     item["type"].upper() if item["color"] == "w" else item["type"].lower()
@@ -435,19 +395,6 @@ class PlaywrightMonitor:
                 for item in pieces
             }
             observed = {square: piece.symbol() for square, piece in board.piece_map().items()}
-            if not pieces or observed == expected:
-                return board
-            LOGGER.warning("SAN position differs from the board DOM; using piece snapshot")
-        except ValueError:
-            LOGGER.warning(
-                "Could not parse SAN move list %s; using piece snapshot",
-                snapshot.get("moves"),
-            )
-
-        board.clear()
-        for item in snapshot.get("pieces", []):
-            symbol = item["type"].upper() if item["color"] == "w" else item["type"].lower()
-            board.set_piece_at(chess.parse_square(item["square"]), chess.Piece.from_symbol(symbol))
-        board.turn = chess.WHITE if snapshot.get("turn") == "white" else chess.BLACK
-        board.clear_stack()
+            if observed != expected:
+                raise ValueError("Move history does not match the board")
         return board

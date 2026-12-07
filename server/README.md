@@ -1,6 +1,6 @@
 # Relay server and web monitor
 
-The relay is a long-running Flask and Playwright service. It attaches to a persistent Chromium instance, reads
+The relay is a long-running Flask and Playwright service. It launches Chromium with a persistent profile, reads
 an authenticated Chess.com game, rebuilds its position, runs Stockfish locally by default, and publishes named Server-Sent Events. An existing or remote
 Stockfish HTTP service remains available as an alternative. The bundled web monitor consumes the same session API as the iOS app.
 
@@ -9,7 +9,7 @@ Stockfish HTTP service remains available as an alternative. The bundled web moni
 ## Requirements and installation
 
 - Python 3.11 or newer
-- Playwright 1.60 or newer (CDP attachment uses `no_defaults=True`)
+- Playwright 1.60 or newer
 - A Stockfish executable (`brew install stockfish` on macOS)
 - Playwright Chromium
 
@@ -22,37 +22,36 @@ playwright install chromium
 
 ## Startup sequence
 
-### 1. Launch the persistent browser
-
-```bash
-python server/scripts/launch_browser.py
-```
-
-The default Chrome DevTools Protocol (CDP) discovery endpoint is `http://127.0.0.1:9222`. The command is
-idempotent and reuses `server/.auth/chromium-profile/` when the browser is already running.
-
-For a remote browser, set `PLAYWRIGHT_CDP_URL` to its existing `ws://` or `wss://` CDP endpoint and skip the
-local launcher.
-
-### 2. Save the Chess.com login once
+### 1. Sign in once
 
 ```bash
 python server/scripts/first_login.py
 ```
 
-Complete login in the opened browser, then return to the terminal. The helper saves cookies and local storage to
-`server/.auth/chesscom-storage-state.json`. This file is sensitive, ignored by Git, and must not be shared.
+This opens a visible, muted browser using `server/.auth/chromium-profile/`. Complete
+login and verification, then return to the terminal. The helper also writes a sensitive
+cookie/local-storage backup at `server/.auth/chesscom-storage-state.json`; this file is
+ignored by Git. Stop monitoring before running the helper because the same profile
+cannot be open in two Chromium instances. The persistent profile is the source of login
+state during monitoring; the backup is not automatically imported.
 
-### 3. Start the relay
+### 2. Start the relay
 
 ```bash
 python -m server.app
 ```
 
-The relay starts the `stockfish` executable on its first analysis request and manages
+The relay launches a single muted Chromium with the saved profile when a game starts.
+It uses one tab per game, closes the browser after the last game stops, and starts it
+again for the next session. Chromium runs headless by default. For a visible browser,
+restart the relay with `MEPHISTO_BROWSER_MODE=headed`. Headless monitoring may encounter
+Chess.com verification; use headed mode or run the login helper when needed. The browser
+profile is exclusive to one process. Old CDP launcher and `PLAYWRIGHT_CDP_URL` settings
+are not used by the relay.
+
+The relay also starts the `stockfish` executable on its first analysis request and manages
 its lifecycle. Install it with `brew install stockfish` on macOS, or set
-`MEPHISTO_STOCKFISH_PATH` to its executable path. No separate engine service is
-needed in local mode. Open `http://127.0.0.1:8080`.
+`MEPHISTO_STOCKFISH_PATH` to its executable path. Open `http://127.0.0.1:8080`.
 
 ### Optional: use an HTTP engine service
 
@@ -75,10 +74,10 @@ For LAN access, set `MEPHISTO_HOST=0.0.0.0` and connect using the Mac's LAN addr
 
 1. `POST /api/sessions` receives a game ID or URL and the player's color.
 2. Playwright opens a dedicated game tab and injects the shared Chess.com DOM adapter.
-3. The monitor reconstructs FEN from SAN history, with a direct piece snapshot as fallback.
-4. A changed position triggers Stockfish analysis.
+3. The monitor reconstructs FEN from SAN history and waits until the visible pieces match.
+4. A changed position is published immediately; polling continues while Stockfish analyzes. If the board changes, the stale result is discarded and the newest position is analyzed next.
 5. The relay publishes the FEN, evaluation, turn ownership, best move, response, and versioned SVG URLs.
-6. Stopping the session closes its event stream and game tab but leaves the persistent browser available.
+6. Stopping a session closes its game tab. The last session closes Chromium; the next session relaunches it using the same profile.
 
 The web UI can optionally show only the player's move. During the opponent's turn, this mode displays a waiting
 state instead of retaining stale analysis.
@@ -106,13 +105,13 @@ Event types are `connecting`, `monitoring`, `analysis`, `analysis-error`, `recon
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PLAYWRIGHT_CDP_URL` | `http://127.0.0.1:9222` | Local discovery URL or full CDP WebSocket URL |
+| `MEPHISTO_BROWSER_MODE` | `headless` | `headless` or `headed`; Chromium is muted in both modes |
 | `MEPHISTO_ENGINE_MODE` | `local` | `local` or `remote`; defaults to `remote` when `MEPHISTO_ENGINE_URL` is set |
 | `MEPHISTO_STOCKFISH_PATH` | `stockfish` | Local Stockfish executable path or command on `PATH` |
 | `MEPHISTO_STOCKFISH_THREADS` | `2` | Local engine CPU threads |
 | `MEPHISTO_STOCKFISH_HASH_MB` | `32` | Local engine hash size in MiB (not total memory usage) |
 | `MEPHISTO_ENGINE_URL` | `http://127.0.0.1:9090` | HTTP service URL in remote mode |
-| `MEPHISTO_STORAGE_STATE` | `server/.auth/chesscom-storage-state.json` | Saved Chess.com session |
+| `MEPHISTO_STORAGE_STATE` | `server/.auth/chesscom-storage-state.json` | Optional backup created by the login helper; not automatically imported |
 | `MEPHISTO_BROWSER_PROFILE` | `server/.auth/chromium-profile` | Persistent Chromium profile |
 | `MEPHISTO_COMPUTE_TIME_MS` | `1500` | Analysis time per position |
 | `MEPHISTO_POLL_INTERVAL` | `0.25` | Board polling interval in seconds |
@@ -122,10 +121,9 @@ Event types are `connecting`, `monitoring`, `analysis`, `analysis-error`, `recon
 
 ## Troubleshooting
 
-- **`Browser.setDownloadBehavior: Browser context management is not supported`:** update dependencies with `server/.venv/bin/python -m pip install -r server/requirements.txt` and restart the relay. Both the relay and login helper attach with `no_defaults=True` to preserve the existing browser settings and avoid the unsupported download override.
-- **`Storage.setCookies: Browser context management is not supported`:** restart with the updated relay. It skips saved cookies and local storage for this specific unsupported operation and uses the attached browser's existing login. Sign in to Chess.com directly in that browser if needed; other restore errors still surface.
-- **CDP connection refused:** run `playwright install chromium`, then `server/scripts/launch_browser.py`.
-- **Redirected to login:** rerun `server/scripts/first_login.py` and restart the relay.
+- **Profile in use:** stop all sessions and close any other Chromium process using the same profile before starting monitoring or login.
+- **Login or verification required:** stop monitoring and run `python server/scripts/first_login.py`. Use `MEPHISTO_BROWSER_MODE=headed` to troubleshoot game loading.
+- **Browser executable missing:** run `playwright install chromium` in the server environment.
 - **Local Stockfish cannot start:** install Stockfish or set `MEPHISTO_STOCKFISH_PATH` to the executable. Errors appear in the session status.
 - **Remote engine request failed:** check `curl http://127.0.0.1:9090/health` and restart the engine service.
 - **Phone cannot connect:** bind to `0.0.0.0`, use the Mac's LAN IP, and allow Python through the macOS firewall.

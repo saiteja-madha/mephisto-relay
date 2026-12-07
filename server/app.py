@@ -30,18 +30,20 @@ def create_app(start_monitor: bool = True) -> Flask:
     engine = create_engine_from_environment(os.environ)
     if hasattr(engine, "close"):
         atexit.register(engine.close)
+    browser_mode = os.environ.get("MEPHISTO_BROWSER_MODE", "headless").lower()
+    if browser_mode not in {"headless", "headed"}:
+        raise ValueError("MEPHISTO_BROWSER_MODE must be 'headless' or 'headed'")
     monitor = PlaywrightMonitor(
-        cdp_url=os.environ.get("PLAYWRIGHT_CDP_URL", "http://127.0.0.1:9222"),
         engine=engine,
         adapter_path=ROOT / "src" / "scripts" / "chesscom-adapter.js",
-        storage_state_path=Path(
-            os.environ.get(
-                "MEPHISTO_STORAGE_STATE",
-                ROOT / "server" / ".auth" / "chesscom-storage-state.json",
-            )
-        ),
+        profile_path=Path(os.environ.get(
+            "MEPHISTO_BROWSER_PROFILE", ROOT / "server" / ".auth" / "chromium-profile"
+        )).expanduser().resolve(),
+        headless=browser_mode == "headless",
         poll_interval=float(os.environ.get("MEPHISTO_POLL_INTERVAL", "0.25")),
     )
+    if start_monitor:
+        atexit.register(monitor.close)
     app.extensions["mephisto_registry"] = registry
     app.extensions["mephisto_monitor"] = monitor
 
@@ -57,6 +59,12 @@ def create_app(start_monitor: bool = True) -> Flask:
     @app.get("/")
     def index():
         return send_from_directory(STATIC_DIR, "index.html")
+
+    @app.get("/vendor/<path:filename>")
+    def vendor(filename):
+        if filename not in {"jquery.min.js", "chessboard/chessboard.min.js", "chessboard/chessboard.min.css"}:
+            return "", 404
+        return send_from_directory(ROOT / "lib", filename)
 
     @app.get("/assets/<path:filename>")
     def assets(filename):
@@ -193,6 +201,8 @@ def create_app(start_monitor: bool = True) -> Flask:
         if not session:
             return jsonify({"error": "session not found"}), 404
         LOGGER.info("Stopping session %s", session_id)
+        if not monitor.stop_session(session):
+            return jsonify({"error": "Timed out closing the monitored game tab; try Stop again"}), 503
         return "", 204
 
     return app

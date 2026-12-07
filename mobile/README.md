@@ -29,10 +29,7 @@ targets. Use an Expo development build.
 The phone cannot reach the Mac through `127.0.0.1`. Start Flask on the LAN interface:
 
 ```bash
-PLAYWRIGHT_CDP_URL=http://127.0.0.1:9222 \
-MEPHISTO_ENGINE_URL=http://127.0.0.1:9090 \
-MEPHISTO_HOST=0.0.0.0 \
-python -m server.app
+MEPHISTO_HOST=0.0.0.0 python -m server.app
 ```
 
 Find the Mac's Wi-Fi address with `ipconfig getifaddr en0`, then enter `http://<mac-ip>:8080` in the app. The
@@ -41,8 +38,7 @@ HTTPS before exposing the relay elsewhere.
 
 For the existing Cloudflare tunnel forwarding `<your-domain>.com` to port 3001,
 start the relay with `MEPHISTO_PORT=3001 python -m server.app` and enter
-`https://<your-domain>.com` in the app. The browser and Stockfish services must
-also be running. A tunnel `502` means the local relay on port 3001 is unavailable.
+`https://<your-domain>.com` in the app. The relay starts its browser and local Stockfish when needed. A tunnel `502` means the local relay on port 3001 is unavailable.
 
 ## Install and run
 

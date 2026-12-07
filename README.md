@@ -76,15 +76,17 @@ pip install -r server/requirements.txt
 playwright install chromium
 ```
 
-Run these commands in separate terminals from the repository root:
+Sign in once with `python server/scripts/first_login.py` (stop monitoring first),
+then start the relay from the repository root:
 
 ```bash
-# 1. Persistent browser (log in once with server/scripts/first_login.py)
-python server/scripts/launch_browser.py
-
-# 2. Relay and web monitor (starts local Stockfish when needed)
-MEPHISTO_HOST=0.0.0.0 python -m server.app
+python -m server.app
 ```
+
+The relay launches a muted, headless browser and Stockfish when needed. Use
+`MEPHISTO_BROWSER_MODE=headed python -m server.app` to show Chromium. For phone
+access, also set `MEPHISTO_HOST=0.0.0.0`. See [server/README.md](server/README.md)
+for login, troubleshooting, and remote engine options.
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080), or start the iOS development build:
 

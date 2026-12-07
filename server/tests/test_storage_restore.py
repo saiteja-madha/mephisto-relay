@@ -1,51 +1,62 @@
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
-
-from playwright.async_api import Error as PlaywrightError
 from server.monitor import PlaywrightMonitor
 
 
-class StorageRestoreTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.directory = TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.path = Path(self.directory.name) / 'state.json'
-        self.state = {
-            'cookies': [{'name': 'fixture', 'value': 'fixture', 'domain': '.chess.com', 'path': '/'}],
-            'origins': [{'origin': 'https://www.chess.com', 'localStorage': [{'name': 'fixture', 'value': 'fixture'}]}],
-        }
-        self.path.write_text(json.dumps(self.state))
-        self.monitor = PlaywrightMonitor('unused', Mock(), Path('unused'), self.path)
-        self.context = Mock(add_cookies=AsyncMock(), add_init_script=AsyncMock())
+class BrowserOwnershipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multiple_pages_share_context_and_last_stop_closes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = PlaywrightMonitor(Mock(), Path('adapter'), Path(tmp))
+            monitor._context_lock = asyncio.Lock()
+            first = Mock(url='about:blank', is_closed=Mock(return_value=False), close=AsyncMock())
+            second = Mock(url='about:blank', is_closed=Mock(return_value=False), close=AsyncMock())
+            context = Mock(pages=[first], new_page=AsyncMock(return_value=second), close=AsyncMock())
+            chromium = Mock(launch_persistent_context=AsyncMock(return_value=context))
+            monitor._playwright = Mock(chromium=chromium)
+            page1 = await monitor._acquire_page()
+            page2 = await monitor._acquire_page()
+            self.assertIs(page1, first)
+            self.assertIs(page2, second)
+            chromium.launch_persistent_context.assert_awaited_once()
+            await monitor._release_page(first)
+            context.close.assert_not_awaited()
+            await monitor._release_page(second)
+            context.close.assert_awaited_once()
+            self.assertIsNone(monitor._context)
 
-    async def test_supported_browser_restores_cookies_and_local_storage(self):
-        await self.monitor._load_storage_state(self.context)
-        self.context.add_cookies.assert_awaited_once_with(self.state['cookies'])
-        self.context.add_init_script.assert_awaited_once()
 
-    async def test_restricted_browser_keeps_existing_login_and_connects(self):
-        self.context.add_cookies.side_effect = PlaywrightError(
-            'Protocol error (Storage.setCookies): Browser context management is not supported.'
-        )
-        browser = Mock(contexts=[self.context])
-        def disconnected(_event, callback):
-            self.assertIs(self.monitor._browser, browser)
-            self.assertIs(self.monitor._context, self.context)
-            self.monitor._shutdown.set()
-            callback()
-        browser.on.side_effect = disconnected
-        playwright = Mock()
-        playwright.chromium.connect_over_cdp = AsyncMock(return_value=browser)
-        await self.monitor._maintain_connection(playwright)
-        playwright.chromium.connect_over_cdp.assert_awaited_once()
-        self.context.add_init_script.assert_not_awaited()
-        self.assertEqual(self.monitor._attach_failures, 0)
-
-    async def test_other_cookie_errors_are_not_silently_ignored(self):
-        self.context.add_cookies.side_effect = PlaywrightError('Connection closed')
-        with self.assertRaisesRegex(PlaywrightError, 'Connection closed'):
-            await self.monitor._load_storage_state(self.context)
-        self.context.add_init_script.assert_not_awaited()
+class RealBrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_persistent_context_two_games_stop_and_relaunch(self):
+        import time
+        from playwright.async_api import async_playwright
+        with tempfile.TemporaryDirectory(prefix='mephisto-browser-test-') as tmp:
+            profile = Path(tmp) / 'profile'
+            monitor = PlaywrightMonitor(Mock(), Path('adapter'), profile, headless=True)
+            monitor._context_lock = asyncio.Lock()
+            async with async_playwright() as playwright:
+                if not Path(playwright.chromium.executable_path).exists():
+                    self.skipTest('Playwright Chromium is not installed')
+                monitor._playwright = playwright
+                first = await monitor._acquire_page()
+                await first.goto('data:text/html,<title>Game one</title>')
+                context = monitor._context
+                await context.add_cookies([{'name':'fixture', 'value':'saved',
+                                            'url':'https://example.com', 'expires':time.time()+3600}])
+                second = await monitor._acquire_page()
+                await second.goto('data:text/html,<title>Game two</title>')
+                self.assertIs(monitor._context, context)
+                self.assertEqual(len(context.pages), 2)
+                await monitor._release_page(first)
+                self.assertIs(monitor._context, context)
+                self.assertFalse(second.is_closed())
+                await monitor._release_page(second)
+                self.assertIsNone(monitor._context)
+                third = await monitor._acquire_page()
+                self.assertIsNot(monitor._context, context)
+                cookies = await monitor._context.cookies('https://example.com')
+                self.assertTrue(any(c['name'] == 'fixture' and c['value'] == 'saved' for c in cookies))
+                self.assertEqual(len(monitor._context.pages), 1)
+                await monitor._release_page(third)

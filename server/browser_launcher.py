@@ -44,6 +44,8 @@ def start_local_chromium(
     port: int,
     profile_path: Path,
     report=print,
+    *,
+    headed: bool = False,
 ):
     executable = Path(executable_path)
     if not executable.is_file():
@@ -60,10 +62,13 @@ def start_local_chromium(
         f"--user-data-dir={profile_path.resolve()}",
         "--no-first-run",
         "--no-default-browser-check",
-        "about:blank",
+        "--mute-audio",
+        "--no-startup-window",
+        *([] if headed else ["--headless=new"]),
     ]
-    report(f"No browser is listening on {host}:{port}; starting local Chromium")
-    subprocess.Popen(
+    mode = "visible" if headed else "headless"
+    report(f"No browser is listening on {host}:{port}; starting {mode}, muted Chromium")
+    process = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -72,3 +77,4 @@ def start_local_chromium(
     )
     wait_for_cdp(host, port)
     report(f"Chromium CDP endpoint is ready at http://{host}:{port}")
+    return process
