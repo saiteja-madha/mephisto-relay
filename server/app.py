@@ -1,3 +1,4 @@
+import atexit
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ from flask import (
 
 from .domain import normalize_game_target
 from .svg_renderer import PIECE_THEMES, validate_piece_theme
-from .engine_client import RemoteEngineClient
+from .engine_client import create_engine_from_environment
 from .monitor import MonitoringSession, PlaywrightMonitor, SessionRegistry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,10 +27,9 @@ LOGGER = logging.getLogger(__name__)
 def create_app(start_monitor: bool = True) -> Flask:
     app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     registry = SessionRegistry()
-    engine = RemoteEngineClient(
-        os.environ.get("MEPHISTO_ENGINE_URL", "http://127.0.0.1:9090"),
-        int(os.environ.get("MEPHISTO_COMPUTE_TIME_MS", "1500")),
-    )
+    engine = create_engine_from_environment(os.environ)
+    if hasattr(engine, "close"):
+        atexit.register(engine.close)
     monitor = PlaywrightMonitor(
         cdp_url=os.environ.get("PLAYWRIGHT_CDP_URL", "http://127.0.0.1:9222"),
         engine=engine,

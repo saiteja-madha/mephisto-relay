@@ -45,7 +45,7 @@ from the selected player's perspective, with a blue best-move arrow and red expe
 ## Highlights
 
 - Dedicated Playwright/Chromium monitoring session with reusable Chess.com login state.
-- Stockfish analysis through the bundled Python remote-engine API.
+- Local Stockfish analysis managed by the relay, with optional remote-engine HTTP support.
 - Named Server-Sent Events with reconnection, heartbeats, and latest-state recovery.
 - Responsive web monitor with versioned, self-contained SVG boards.
 - Expo iOS client with native piece assets, smooth updates, player-only mode, and session refresh.
@@ -58,7 +58,7 @@ from the selected player's perspective, with a blue best-move arrow and red expe
 flowchart LR
     GAME["Chess.com game"] --> BROWSER["Persistent Chromium"]
     BROWSER --> MONITOR["Playwright monitor"]
-    MONITOR --> ENGINE["Stockfish engine API"]
+    MONITOR --> ENGINE["Stockfish: local or remote HTTP"]
     ENGINE --> RELAY["Flask sessions + SSE"]
     RELAY --> WEB["Web monitor"]
     RELAY --> IOS["Expo iOS app"]
@@ -82,10 +82,7 @@ Run these commands in separate terminals from the repository root:
 # 1. Persistent browser (log in once with server/scripts/first_login.py)
 python server/scripts/launch_browser.py
 
-# 2. Stockfish HTTP service
-python src/scripts/remote-engine.py "$(which stockfish)" --port 9090
-
-# 3. Relay and web monitor
+# 2. Relay and web monitor (starts local Stockfish when needed)
 MEPHISTO_HOST=0.0.0.0 python -m server.app
 ```
 

@@ -15,7 +15,7 @@ from playwright.async_api import Browser, BrowserContext, Error as PlaywrightErr
 
 from .domain import GameTarget, build_analysis_payload
 from .browser_launcher import cdp_is_reachable, local_cdp_address
-from .engine_client import RemoteEngineClient
+from .engine_client import LocalEngineClient, RemoteEngineClient
 from .svg_renderer import render_analysis_svg
 
 LOGGER = logging.getLogger(__name__)
@@ -123,7 +123,7 @@ class PlaywrightMonitor:
     def __init__(
         self,
         cdp_url: str,
-        engine: RemoteEngineClient,
+        engine: LocalEngineClient | RemoteEngineClient,
         adapter_path: Path,
         storage_state_path: Optional[Path] = None,
         poll_interval: float = 0.25,
