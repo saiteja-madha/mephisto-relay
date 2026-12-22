@@ -5,7 +5,7 @@
 <h1 align="center">Mephisto Relay</h1>
 
 <p align="center">
-  Live, turn-aware Stockfish analysis on the web, iPhone, Lock Screen, and Dynamic Island.
+  Live, turn-aware Stockfish analysis on the web, Safari Picture in Picture, iPhone, Lock Screen, and Dynamic Island.
 </p>
 
 <p align="center">
@@ -48,6 +48,7 @@ from the selected player's perspective, with a blue best-move arrow and red expe
 - Local Stockfish analysis managed by the relay, with optional remote-engine HTTP support.
 - Named Server-Sent Events with reconnection, heartbeats, and latest-state recovery.
 - Responsive web monitor with versioned, self-contained SVG boards.
+- Server-rendered live video for browser Picture in Picture, with a standalone simulated stream for testing.
 - Expo iOS client with native piece assets, smooth updates, player-only mode, and session refresh.
 - ActivityKit Live Activity for the Lock Screen and Dynamic Island.
 - Original Manifest V3 browser-extension implementation retained for reference and standalone use.
@@ -61,6 +62,7 @@ flowchart LR
     MONITOR --> ENGINE["Stockfish: local or remote HTTP"]
     ENGINE --> RELAY["Flask sessions + SSE"]
     RELAY --> WEB["Web monitor"]
+    RELAY --> HLS["H.264 / HLS video"] --> PIP["Safari Picture in Picture"]
     RELAY --> IOS["Expo iOS app"]
     IOS --> LIVE["Lock Screen + Dynamic Island"]
 ```
@@ -88,7 +90,19 @@ The relay launches a muted, headless browser and Stockfish when needed. Use
 access, also set `MEPHISTO_HOST=0.0.0.0`. See [server/README.md](server/README.md)
 for login, troubleshooting, and remote engine options.
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080), or start the iOS development build:
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). For browser Picture in Picture, start a relay session,
+open its live video link, start playback, and activate Picture in Picture in Safari.
+
+To test the video without a Chess.com account or chess engine, use the standalone simulated stream:
+
+```bash
+pip install -r server/video-requirements.txt
+MEPHISTO_HOST=0.0.0.0 python -m server.video
+```
+
+Open `/watch/test` at the server address. See the [video setup and API guide](server/README.md#safari-picture-in-picture-prototype).
+
+For the optional native iOS development build:
 
 ```bash
 cd mobile

@@ -30,6 +30,7 @@ class MonitoringSession:
     closed: threading.Event = field(default_factory=threading.Event)
     subscribers: set[Queue] = field(default_factory=set)
     latest_event: dict = field(default_factory=lambda: {"type": "connecting"})
+    video_event: dict = field(default_factory=lambda: {"type": "connecting"})
     latest_svg: Optional[bytes] = None
     latest_player_svg: Optional[bytes] = None
     image_history: dict[int, bytes] = field(default_factory=dict)
@@ -43,6 +44,7 @@ class MonitoringSession:
         event = {**event, "sessionId": self.id, "timestamp": int(time.time() * 1000)}
         with self.lock:
             self.latest_event = event
+            self.video_event = event
             subscribers = tuple(self.subscribers)
         LOGGER.debug("Session %s event: %s", self.id, event)
         for subscriber in subscribers:
@@ -53,9 +55,14 @@ class MonitoringSession:
         # event continue to receive the last complete analysis.
         event = {**event, "sessionId": self.id, "timestamp": int(time.time() * 1000)}
         with self.lock:
+            self.video_event = event
             subscribers = tuple(self.subscribers)
         for subscriber in subscribers:
             subscriber.put(event)
+
+    def video_snapshot(self) -> dict:
+        with self.lock:
+            return dict(self.video_event)
 
     def subscribe(self) -> Queue:
         subscriber = Queue()

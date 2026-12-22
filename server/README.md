@@ -82,6 +82,40 @@ For LAN access, set `MEPHISTO_HOST=0.0.0.0` and connect using the Mac's LAN addr
 The web UI can optionally show only the player's move. During the opponent's turn, this mode displays a waiting
 state instead of retaining stale analysis.
 
+## Safari Picture in Picture prototype
+
+From the relay dashboard, **Test Picture in Picture** opens a simulated video.
+Start a relay session to enable **Open live video in Picture in Picture** for
+that session, its selected piece style, and player-only setting. Session creation
+returns `videoUrl` alongside `eventsUrl`. The video page plays native HLS in
+Safari. Tap **Start video**, then **Picture in Picture** and switch apps.
+
+To try the simulated video without installing python-chess, Playwright, Chromium,
+or Stockfish, install only the video requirements and start the standalone server:
+
+```bash
+python3 -m venv server/.venv
+source server/.venv/bin/activate
+pip install -r server/video-requirements.txt
+MEPHISTO_HOST=0.0.0.0 python -m server.video
+```
+
+Open `http://<server-lan-ip>:8080/watch/test` in Safari. The positions change
+every three seconds and the clock updates every second. The standalone server's
+root redirects to `/watch/test`. The full relay dashboard at `/` also serves
+the test route and `/watch/<session-id>` for real positions.
+
+Video is rendered on the server at 5 FPS and encoded as H.264 in fragmented MP4
+by the FFmpeg binary distributed with imageio-ffmpeg. Board changes appear in
+the next video frame without additional movement animation. Conventional HLS
+uses one-second segments and a three-segment startup buffer, so player buffering
+adds latency. Low-Latency HLS is a future improvement.
+Encoders start on playlist requests and stop after 90 seconds of inactivity or
+when their relay session stops. Simulated playback was verified in Brave and
+iPhone Safari. Real-mode position changes and video decoding were verified with
+offline fixtures. Live authenticated Chess.com monitoring and end-to-end latency
+remain to be checked on a physical device.
+
 ## API
 
 | Method | Endpoint | Purpose |
@@ -91,6 +125,10 @@ state instead of retaining stale analysis.
 | `GET` | `/api/sessions/<id>/latest` | Latest event for app restoration/background refresh |
 | `GET` | `/api/sessions/<id>/latest.svg` | Versioned board with best move and response |
 | `GET` | `/api/sessions/<id>/latest-player.svg` | Versioned player-only board |
+| `GET` | `/watch/test` | Simulated browser video player |
+| `GET` | `/watch/<id>` | Session video player (`theme`, `playerOnly` query options) |
+| `GET` | `/stream/<id>/<theme>/index.m3u8` | Live HLS playlist and relative MP4 initialization/segment URLs |
+| `GET` | `/stream/<id>/<theme>/player/index.m3u8` | Player-only HLS stream |
 | `DELETE` | `/api/sessions/<id>` | Stop the session and close its game tab |
 
 Example request:
@@ -100,6 +138,10 @@ Example request:
 ```
 
 Event types are `connecting`, `monitoring`, `analysis`, `analysis-error`, `reconnecting`, and `stopped`.
+
+Run `python -m unittest server.tests.test_video server.tests.test_api -v` from
+the repository root to check the video endpoints, decoded position changes,
+player-only mode, and session lifecycle without contacting Chess.com.
 
 ## Configuration
 

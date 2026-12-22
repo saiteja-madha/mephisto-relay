@@ -12,12 +12,14 @@ from flask import (
     request,
     send_from_directory,
     stream_with_context,
+    url_for,
 )
 
 from .domain import normalize_game_target
 from .svg_renderer import PIECE_THEMES, validate_piece_theme
 from .engine_client import create_engine_from_environment
 from .monitor import MonitoringSession, PlaywrightMonitor, SessionRegistry
+from .video import register_video_routes
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -46,6 +48,7 @@ def create_app(start_monitor: bool = True) -> Flask:
         atexit.register(monitor.close)
     app.extensions["mephisto_registry"] = registry
     app.extensions["mephisto_monitor"] = monitor
+    register_video_routes(app, registry)
 
     if start_monitor:
         monitor.start()
@@ -99,6 +102,7 @@ def create_app(start_monitor: bool = True) -> Flask:
                     "playerColor": target.player_color,
                     "opponentColor": target.opponent_color,
                     "eventsUrl": f"/api/sessions/{session.id}/events",
+                    "videoUrl": url_for("video_watch", stream_id=session.id),
                 }
             ),
             201,

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mephisto · Picture in Picture</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/watch.js" defer></script>
+</head>
+<body>
+<main style="display:block;max-width:560px">
+    <section class="panel">
+        <h1 id="watch-title">Mephisto Video</h1>
+        <p id="watch-description"></p>
+        <video id="video" controls playsinline muted preload="none" style="width:100%;background:#1b1c20;border-radius:8px"></video>
+        <div class="buttons">
+            <button id="play" type="button">Start video</button>
+            <button id="pip" type="button" disabled>Picture in Picture</button>
+        </div>
+        <p id="video-status" class="status" role="status">Ready</p>
+        <p><a href="/watch/test">Test mode</a> · <a href="/">Relay dashboard</a></p>
+    </section>
+</main>
+</body>
+</html>

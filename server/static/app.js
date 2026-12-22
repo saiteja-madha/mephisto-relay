@@ -18,6 +18,7 @@ const resultPanel = document.querySelector('.panel.result');
 const legend = document.querySelector('.legend');
 
 const pieceThemeSelect = document.getElementById('piece-theme');
+const videoLink = document.getElementById('video-link');
 let pieceTheme = 'wikipedia';
 let pieceThemes = [];
 let board = null, displayedPositions = null, targetPosition = null, boardTimer = null;
@@ -30,10 +31,12 @@ fetch('/api/piece-themes').then(response => {
     pieceThemeSelect.replaceChildren(...themes.map(theme => new Option(theme.label, theme.id)));
     if (!themes.some(theme => theme.id === pieceTheme)) pieceTheme = 'wikipedia';
     pieceThemeSelect.value = pieceTheme;
+    updateVideoLink();
     if (latestAnalysis) renderAnalysis(latestAnalysis);
 }).catch(error => console.warn(error));
 pieceThemeSelect.addEventListener('change', () => {
     pieceTheme = pieceThemeSelect.value;
+    updateVideoLink();
     try { localStorage.setItem('mephisto-piece-theme', pieceTheme); } catch {}
     // Change the assets in place. Rebuilding the chessboard while its previous
     // animations are running leaves old callbacks competing with new updates.
@@ -44,9 +47,20 @@ pieceThemeSelect.addEventListener('change', () => {
 });
 
 let sessionId = null;
+let videoUrl = null;
 let eventSource = null;
 let latestAnalysis = null;
 const sessionStorageKey = 'mephisto-web-session';
+
+function updateVideoLink() {
+    videoLink.hidden = !sessionId;
+    if (sessionId) {
+        const url = new URL(videoUrl || `/watch/${encodeURIComponent(sessionId)}`, location.origin);
+        url.searchParams.set('theme', pieceTheme);
+        if (playerOnlyToggle.checked) url.searchParams.set('playerOnly', '1');
+        videoLink.href = url.href;
+    }
+}
 
 function rememberSession(data) {
     try { sessionStorage.setItem(sessionStorageKey, JSON.stringify(data)); } catch {}
@@ -177,6 +191,7 @@ function renderAnalysis(data) {
 }
 
 playerOnlyToggle.addEventListener('change', () => {
+    updateVideoLink();
     if (latestAnalysis) renderAnalysis(latestAnalysis);
 });
 
@@ -232,7 +247,9 @@ form.addEventListener('submit', async event => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to start monitoring');
         sessionId = data.sessionId;
-        rememberSession({sessionId: data.sessionId, gameId: data.gameId, playerColor: data.playerColor, eventsUrl: data.eventsUrl});
+        videoUrl = data.videoUrl;
+        updateVideoLink();
+        rememberSession({sessionId: data.sessionId, gameId: data.gameId, playerColor: data.playerColor, eventsUrl: data.eventsUrl, videoUrl});
         stopButton.disabled = false;
         connectEvents(data.eventsUrl);
     } catch (error) {
@@ -254,6 +271,8 @@ stopButton.addEventListener('click', async () => {
             throw new Error(data.error || 'Unable to stop monitoring');
         }
         sessionId = null;
+        videoUrl = null;
+        updateVideoLink();
         forgetSession();
         eventSource?.close();
         eventSource = null;
@@ -284,6 +303,8 @@ stopButton.addEventListener('click', async () => {
         const latest = await response.json();
         if (latest.type === 'stopped') { forgetSession(); startButton.disabled = false; setStatus('Previous session ended', 'idle'); return; }
         sessionId = saved.sessionId;
+        videoUrl = saved.videoUrl;
+        updateVideoLink();
         document.getElementById('game-id').value = saved.gameId;
         const color = form.querySelector(`input[name="color"][value="${saved.playerColor === 'black' ? 'black' : 'white'}"]`);
         if (color) color.checked = true;
